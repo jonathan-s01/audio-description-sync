@@ -23,7 +23,7 @@ Result: South Park S28 (5 episodes) takes about 4 minutes on the phone, and matc
 
 **Leaving out steps 1 to 5.** Two choices save the phone the work of finding the narration:
 
-- **On a Mac:** `tools/process_on_mac.py` copies a title's audio and subtitles from the phone, runs the same detection code, and copies the results back. The app then only makes the fingerprints and cleans up the narration clips. A small marker file is copied last, so the app never uses half a set of results.
+- **On a Mac:** `tools/process_on_mac.py` copies a title's audio and subtitles from the phone, runs the same detection code, makes the fingerprints and cleaned narration, and copies it all back. The app only moves it into place. A small marker file is copied last, so the app never uses half a set of results.
 - **Full soundtrack:** the app can play the whole AD mix in time with the TV instead of the describer alone. That needs only the fingerprints.
 
 ## Step 2: watching (sync)

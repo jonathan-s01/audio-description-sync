@@ -424,6 +424,10 @@ final class Library {
             update(t.id) { $0.stage = .needsProcessing; $0.message = "Subtitles changed. Choose Find the narration when the other title is done." }
             return
         }
+        if PrepareMode.current == .mac {
+            update(t.id) { $0.stage = .needsProcessing; $0.message = "Subtitles changed. Waiting for your Mac to find the narration." }
+            return
+        }
         await process(t2)
     }
 

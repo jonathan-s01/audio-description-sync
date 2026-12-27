@@ -103,7 +103,7 @@ struct SubtitleVersionsView: View {
         Task {
             do {
                 try await library.useSubtitles(t, episode: episode, version: v)
-                say("Subtitles changed. Finding the narration for this \(t.isFilm ? "film" : "episode") again. Keep the app open.")
+                say("Subtitles changed. \(PrepareMode.current == .mac ? "Waiting for your Mac to find the narration again." : "Finding the narration for this \(t.isFilm ? "film" : "episode") again. Keep the app open.")")
             } catch {
                 say("Couldn't change the subtitles. \(error.localizedDescription)")
             }
@@ -181,7 +181,7 @@ struct SubtitleVersionsView: View {
             .fileImporter(isPresented: $importing, allowedContentTypes: [UTType(filenameExtension: "srt") ?? .plainText, .plainText]) { r in
                 if case .success(let url) = r {
                     say(library.useSubtitleFile(url, for: t, episode: episode)
-                        ? "Subtitles changed. Finding the narration for this \(t.isFilm ? "film" : "episode") again. Keep the app open."
+                        ? "Subtitles changed. \(PrepareMode.current == .mac ? "Waiting for your Mac to find the narration again." : "Finding the narration for this \(t.isFilm ? "film" : "episode") again. Keep the app open.")"
                         : "That file couldn't be read.")
                 }
             }

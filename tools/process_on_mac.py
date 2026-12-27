@@ -4,7 +4,7 @@
     python3 -I tools/process_on_mac.py list             titles on the phone, and which are waiting
     python3 -I tools/process_on_mac.py run              every title waiting for a Mac
     python3 -I tools/process_on_mac.py run "Elf"        titles with this in their name
-    python3 -I tools/process_on_mac.py run "Elf" --again    even if the phone already has its narration
+    python3 -I tools/process_on_mac.py run "Elf" --again    find it again, even if the title is ready
 
 Copies the title's audio and subtitles from the phone, runs the app's own narration detection here
 (`adlab season`), and copies the results back. It also makes the
@@ -92,12 +92,8 @@ def titles(phone):
     return sorted(out, key=lambda t: t["name"].lower())
 
 
-def has_narration(t):
-    return bool(t["episodes"]) and all(f"results/{e}_voice.json" in t["files"] for e in t["episodes"])
-
-
 def waiting(t):
-    return bool(t["episodes"]) and t["stage"] in ("needsProcessing", "failed") and not has_narration(t)
+    return bool(t["episodes"]) and t["stage"] in ("needsProcessing", "failed")
 
 
 def build():
@@ -163,7 +159,7 @@ def main():
     p = argparse.ArgumentParser(description="Find the narration on this Mac instead of on the phone.")
     p.add_argument("command", choices=["list", "run"])
     p.add_argument("name", nargs="?", help="only titles with this in their name")
-    p.add_argument("--again", action="store_true", help="also titles whose narration has been found")
+    p.add_argument("--again", action="store_true", help="find the narration again, also for a title that's ready")
     a = p.parse_args()
     if "DEVELOPER_DIR" not in os.environ and Path("/Applications/Xcode.app").exists():
         os.environ["DEVELOPER_DIR"] = "/Applications/Xcode.app/Contents/Developer"
@@ -176,7 +172,7 @@ def main():
         if not found:
             print("No titles.")
         return
-    todo = [t for t in found if t["episodes"] and (waiting(t) or (a.name and (a.again or not has_narration(t))))]
+    todo = [t for t in found if t["episodes"] and (waiting(t) or (a.name and (a.again or t["stage"] != "ready" or t.get("soundtrackOnly"))))]
     if not todo:
         print("Nothing is waiting. To redo a title, give its name and --again.")
         return
