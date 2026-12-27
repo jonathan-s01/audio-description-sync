@@ -35,6 +35,7 @@ struct LibraryTitle: Identifiable, Codable, Hashable {
     var resumes: Int? = nil
     /// Prepared for playing the full described soundtrack: fingerprints only, no narration found.
     var soundtrackOnly: Bool? = nil
+    var isFilm: Bool { episodes.isEmpty ? kind == .movie : episodes == ["FILM"] }
 }
 
 /// How far one episode has got. The steps, in the order processing does them.
@@ -93,8 +94,10 @@ final class Library {
         // or cleaned narration (titles from older versions of the app), so watching starts at once.
         let stopped = titles.filter { $0.stage == .needsProcessing && ($0.resumes ?? 0) > 0 }.map(\.id)
         Task {
+            // Anything a Mac has finished meanwhile needn't be done here.
+            await collectMacResults()
             for id in stopped {
-                if let t = titles.first(where: { $0.id == id }) {
+                if let t = titles.first(where: { $0.id == id }), t.stage == .needsProcessing {
                     if t.soundtrackOnly == true { await prepareSoundtrack(t) } else { await process(t) }
                 }
             }
@@ -212,6 +215,29 @@ final class Library {
         titles = list.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
+    /// How far the step in hand has got (0 to 1), when that's known: `progressID` is the title it's for.
+    private(set) var stepProgress: Double?
+    private(set) var progressID: String?
+
+    func progress(_ t: LibraryTitle) -> Double? { progressID == t.id ? stepProgress : nil }
+
+    /// Show a step and how far it has got. Only a new step is saved; whole percents are enough for the rest.
+    private func step(_ id: String, _ message: String?, _ part: Double?) {
+        if let message, titles.first(where: { $0.id == id })?.message != message { update(id) { $0.message = message } }
+        let p = part.map { (min(1, max(0, $0)) * 100).rounded(.down) / 100 }
+        if progressID != id || stepProgress != p { progressID = id; stepProgress = p }
+    }
+    /// For steps that run in the background.
+    private func reporter(_ id: String) -> @Sendable (Double) -> Void {
+        let last = LockedValue(-1)
+        return { f in
+            let percent = Int(f * 100)
+            guard percent != last.value else { return }
+            last.value = percent
+            Task { @MainActor in if self.processingID == id { self.step(id, nil, f) } }
+        }
+    }
+
     private func save(_ t: LibraryTitle) {
         if let i = titles.firstIndex(where: { $0.id == t.id }) { titles[i] = t } else { titles.append(t) }
         try? FileManager.default.createDirectory(at: folder(t), withIntermediateDirectories: true)
@@ -220,7 +246,9 @@ final class Library {
 
     private func update(_ id: String, _ f: (inout LibraryTitle) -> Void) {
         guard var t = titles.first(where: { $0.id == id }) else { return }
+        let before = t.message
         f(&t); save(t)
+        if t.message != before, progressID == id { stepProgress = nil }      // a new step: how far isn't known yet
     }
 
     func contains(_ item: VaultItem) -> Bool { titles.contains { $0.vaultID == item.id } }
@@ -264,7 +292,7 @@ final class Library {
         try? FileManager.default.removeItem(at: zip)
         switch result {
         case .success(let eps) where !eps.isEmpty:
-            update(t.id) { $0.episodes = eps; $0.stage = .needsProcessing; $0.message = "Downloaded \(eps.count == 1 ? "1 file" : "\(eps.count) episodes"). Ready to process." }
+            update(t.id) { $0.episodes = eps; $0.stage = .needsProcessing; $0.message = "\($0.isFilm ? "Downloaded" : "Downloaded \(eps.count) episode\(eps.count == 1 ? "" : "s")"). Ready to process." }
             // Carry straight on: subtitles, then finding the narration.
             if let t2 = titles.first(where: { $0.id == t.id }) {
                 if UserDefaults.standard.object(forKey: "subs.auto") as? Bool ?? true { await fetchSubtitles(t2) }
@@ -427,7 +455,7 @@ final class Library {
     func fetchSubtitles(_ t: LibraryTitle) async {
         guard fetchingSubtitlesID == nil else { return }
         fetchingSubtitlesID = t.id
-        defer { fetchingSubtitlesID = nil }
+        defer { fetchingSubtitlesID = nil; stepProgress = nil }
         let dir = folder(t).appendingPathComponent("subs")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let parts = TitleParts(t.name)
@@ -435,12 +463,12 @@ final class Library {
         let missing = t.episodes.filter { !FileManager.default.fileExists(atPath: dir.appendingPathComponent("\($0).srt").path) }
         guard !missing.isEmpty else { return }
         let prior = t.message
-        update(t.id) { $0.message = "Getting subtitles…" }
+        step(t.id, "Looking for subtitles…", nil)
         var got = 0, problems: [String] = []
         do {
             let feature = try await OpenSubtitles.shared.findFeature(parts, isShow: isShow)
             for (n, ep) in missing.enumerated() {
-                update(t.id) { $0.message = "Getting subtitles, \(n + 1) of \(missing.count)…" }
+                step(t.id, isShow ? "Getting subtitles, \(n + 1) of \(missing.count)…" : "Downloading subtitles…", isShow ? Double(n) / Double(missing.count) : nil)
                 do {
                     let epNum = Int(ep.dropFirst())
                     let best = try await OpenSubtitles.shared.bestFile(feature: feature, season: isShow ? parts.season : nil, episode: isShow ? epNum : nil)
@@ -449,14 +477,14 @@ final class Library {
                 } catch SubtitleError.quota(let m) {
                     problems.append("the daily limit was reached. \(m)"); break
                 } catch {
-                    problems.append("\(ep): \(error.localizedDescription)")
+                    problems.append(isShow ? "\(ep): \(error.localizedDescription)" : error.localizedDescription)
                 }
             }
         } catch {
             problems.append(error.localizedDescription)
         }
         let have = subtitleCount(t)
-        let msg = "Subtitles for \(have) of \(t.episodes.count)\(problems.isEmpty ? "." : ". Some couldn't be found: " + problems.prefix(2).joined(separator: "; "))"
+        let msg = !isShow ? (have > 0 ? "Subtitles added." : "No subtitles were added: " + problems.prefix(2).joined(separator: "; ")) : "Subtitles for \(have) of \(t.episodes.count)\(problems.isEmpty ? "." : ". Some couldn't be found: " + problems.prefix(2).joined(separator: "; "))"
         update(t.id) { $0.message = got > 0 || !problems.isEmpty ? msg : prior }
         AccessibilityNotification.Announcement(msg).post()
     }
@@ -512,10 +540,10 @@ final class Library {
         guard processingID == nil, t.stage == .ready else { return }
         processingID = t.id
         UIApplication.shared.isIdleTimerDisabled = true
-        defer { processingID = nil; currentEpisode = nil; UIApplication.shared.isIdleTimerDisabled = false }
+        defer { processingID = nil; currentEpisode = nil; stepProgress = nil; UIApplication.shared.isIdleTimerDisabled = false }
         let id = t.id, before = t.message
         do {
-            try await WatchPrep.prepare(files: audioFiles(t), narrationDirs: narrationDirs(t), key: cacheKey(t)) { msg, ep in
+            try await WatchPrep.prepare(files: audioFiles(t), narrationDirs: narrationDirs(t), key: cacheKey(t), fraction: reporter(id)) { msg, ep in
                 self.currentEpisode = ep
                 self.update(id) { $0.message = msg }
             }
@@ -533,12 +561,12 @@ final class Library {
         guard processingID == nil else { return }
         processingID = t.id
         UIApplication.shared.isIdleTimerDisabled = true
-        defer { processingID = nil; currentEpisode = nil; UIApplication.shared.isIdleTimerDisabled = false }
+        defer { processingID = nil; currentEpisode = nil; stepProgress = nil; UIApplication.shared.isIdleTimerDisabled = false }
         let id = t.id, files = audioFiles(t), dir = WatchPrep.fingerprintDir(cacheKey(t))
         update(id) { $0.soundtrackOnly = true; $0.stage = .processing; $0.message = "Preparing the fingerprints for following the programme." }
         do {
-            try await FingerprintCatalog.buildMissing(files: files, dir: dir, allEpisodes: true) { done, total in
-                await self.update(id) { $0.resumes = nil; $0.message = "Preparing the fingerprints for following the programme, \(min(done + 1, total)) of \(total)." }
+            try await FingerprintCatalog.buildMissing(files: files, dir: dir, allEpisodes: true, fraction: reporter(id)) { done, total in
+                await self.update(id) { $0.resumes = nil; $0.message = "Preparing the fingerprints for following the programme\(total == 1 ? "" : ", \(min(done + 1, total)) of \(total)")." }
             }
             update(id) { $0.stage = .ready; $0.resumes = nil; $0.message = "Ready to watch with the full soundtrack." }
             if !quietly { AccessibilityNotification.Announcement("\(t.name) is ready to watch with the full soundtrack.").post() }
@@ -557,7 +585,17 @@ final class Library {
         for t in titles where processingID == nil && !t.episodes.isEmpty && [.needsProcessing, .failed, .ready].contains(t.stage) {
             let marker = folder(t).appendingPathComponent("results/\(Self.macMarker)")
             guard FileManager.default.fileExists(atPath: marker.path) else { continue }
+            let sizes = ((try? JSONSerialization.jsonObject(with: Data(contentsOf: marker))) as? [String: Any])?["audio"] as? [String: Int] ?? [:]
             try? FileManager.default.removeItem(at: marker)
+            // Fingerprints and cleaned narration, if they were made from this very audio.
+            let made = folder(t).appendingPathComponent("mac"), files = audioFiles(t), key = cacheKey(t)
+            await Task.detached(priority: .userInitiated) {
+                for f in files {
+                    let size = (try? FileManager.default.attributesOfItem(atPath: f.path)[.size] as? NSNumber)?.intValue
+                    if let size, sizes[f.deletingPathExtension().lastPathComponent] == size { WatchPrep.adopt(f, from: made, key: key) }
+                }
+                try? FileManager.default.removeItem(at: made)
+            }.value
             await useMacResults(t)
         }
     }
@@ -580,7 +618,7 @@ final class Library {
             for name in wanted { try found[name]!.write(to: results.appendingPathComponent(name), options: .atomic) }
         } catch { return "The results couldn't be saved. \(error.localizedDescription)" }
         Task { await useMacResults(t) }
-        return "Added the results for \(t.episodes.count == 1 ? "1 file" : "\(t.episodes.count) episodes"). Getting it ready to watch."
+        return "Added the results\(t.isFilm ? "" : " for \(t.episodes.count) episode\(t.episodes.count == 1 ? "" : "s")"). Getting it ready to watch."
     }
 
     private nonisolated static func isResults(_ d: Data) -> Bool {
@@ -654,7 +692,7 @@ final class Library {
         guard processingID == nil else { return }
         processingID = t.id
         UIApplication.shared.isIdleTimerDisabled = true      // keep the phone awake while processing
-        defer { processingID = nil; currentEpisode = nil; UIApplication.shared.isIdleTimerDisabled = false }
+        defer { processingID = nil; currentEpisode = nil; stepProgress = nil; UIApplication.shared.isIdleTimerDisabled = false }
         let id = t.id
         let files = audioFiles(t)
         let results = folder(t).appendingPathComponent("results"), subs = folder(t).appendingPathComponent("subs")
@@ -699,10 +737,11 @@ final class Library {
                 let eps = todo.map { n in (audio: files[n], srt: (try? String(contentsOf: subs.appendingPathComponent("\(name(files[n])).srt"), encoding: .utf8)) ?? "") }
                 let label = { (k: Int) in files.count == 1 ? "" : "Episode \(todo[k] + 1) of \(files.count): " }
                 update(id) { $0.stage = .processing }
-                try await runEpisodesPipeline(eps, progress: { k, msg in
+                try await runEpisodesPipeline(eps, progress: { k, msg, part in
                     Task { @MainActor in
                         self.currentEpisode = name(files[todo[k]])
-                        self.update(id) { $0.message = "\(label(k))\(msg)." }
+                        let step = label(k) + msg + "."
+                        self.step(id, step.prefix(1).uppercased() + step.dropFirst(), part)
                     }
                 }) { @MainActor k, r in
                     let n = todo[k]
@@ -717,8 +756,8 @@ final class Library {
             }
             if let isolation {
                 update(id) { $0.stage = .processing; $0.message = "Learning the describer's voice." }
-                let v = try await runVoiceStage(inputs.compactMap { $0 }, isolation: isolation) { msg in
-                    Task { @MainActor in self.update(id) { $0.message = msg.prefix(1).uppercased() + msg.dropFirst() + "." } }
+                let v = try await runVoiceStage(inputs.compactMap { $0 }, isolation: isolation) { msg, part in
+                    Task { @MainActor in if self.processingID == id { self.step(id, msg.prefix(1).uppercased() + msg.dropFirst() + ".", part) } }
                 }
                 for e in v.episodes {
                     try JSONSerialization.data(withJSONObject: e.phrases, options: [.prettyPrinted]).write(to: results.appendingPathComponent("\(e.name)_voice.json"), options: .atomic)
@@ -730,7 +769,7 @@ final class Library {
             // Its first message comes before any work; each later one means an episode was saved.
             update(id) { $0.stage = .processing }
             var messages = 0
-            try await WatchPrep.prepare(files: files, narrationDirs: narrationDirs(t), key: cacheKey(t)) { msg, ep in
+            try await WatchPrep.prepare(files: files, narrationDirs: narrationDirs(t), key: cacheKey(t), fraction: reporter(id)) { msg, ep in
                 messages += 1
                 self.currentEpisode = ep
                 self.update(id) { $0.message = msg; if messages > 1 { $0.resumes = nil } }

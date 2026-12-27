@@ -15,6 +15,14 @@ import AVFoundation
 import Foundation
 
 func now() -> Double { Date().timeIntervalSince1970 }
+/// Prints each new step, and every 10 percent of it.
+func printer(_ name: String = "") -> StepProgress {
+    let last = LockedValue("")
+    return { step, part in
+        let line = "  \(name)\(step)" + (part.map { ", \(Int($0 * 10) * 10) percent" } ?? "")
+        if line != last.value { last.value = line; print(line); fflush(stdout) }
+    }
+}
 let args = CommandLine.arguments
 let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted]
 
@@ -92,14 +100,14 @@ case "season":
         inputs.append(VoiceEpisodeInput(name: ep, audio: audios[n], phrases: r.phrases.compactMap(PipelinePhrase.init)))
     }
     if sequential {
-        for n in eps.indices { try record(n, try await runEpisodePipeline(audio: audios[n], srt: srts[n])) }
+        for n in eps.indices { try record(n, try await runEpisodePipeline(audio: audios[n], srt: srts[n], progress: printer(eps.count == 1 ? "" : "\(eps[n]): "))) }
     } else {
         try await runEpisodesPipeline(Array(zip(audios, srts))) { n, r in try record(n, r) }
     }
     let stage1 = now() - t0
     let v: VoiceSeasonResult
-    if let isolation { v = try await runVoiceStage(inputs, isolation: isolation) { print("  " + $0) } }
-    else { v = try await runVoiceStage(inputs, tmp: tmp) { print("  " + $0) } }
+    if let isolation { v = try await runVoiceStage(inputs, isolation: isolation, progress: printer()) }
+    else { v = try await runVoiceStage(inputs, tmp: tmp, progress: printer()) }
     for e in v.episodes {
         try JSONSerialization.data(withJSONObject: e.phrases, options: [.prettyPrinted]).write(to: outDir.appendingPathComponent("\(e.name)_voice.json"))
         print(String(format: "%@: voice scored in %.1f s, %d dropped, %d added", e.name, e.scoreSeconds, e.vetoed, e.rescued))
@@ -225,6 +233,37 @@ case "isolate":
         try isolateNarration(source: f, clips: clips, to: outDir.appendingPathComponent("\(ep).caf"))
         print(String(format: "%@: %d clips isolated in %.1f s", ep, clips.count, now() - t0))
     }
+case "prepare":
+    // adlab prepare <media/show> <results dir> <out dir> [episodes]: what the app does after finding the narration.
+    // Applies the final rules to <results>/<ep>_voice.json, then writes <out>/<ep>.fp (fingerprints), <ep>.caf
+    // (cleaned narration) and <ep>.key (the clips it was made from).
+    let media = URL(fileURLWithPath: args[2]), results = URL(fileURLWithPath: args[3]), outDir = URL(fileURLWithPath: args[4])
+    try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+    let want = Set(args.dropFirst(5))
+    let files = try FileManager.default.contentsOfDirectory(at: media.appendingPathComponent("ad"), includingPropertiesForKeys: nil)
+        .filter { audioExtensions.contains($0.pathExtension.lowercased()) && (want.isEmpty || want.contains($0.deletingPathExtension().lastPathComponent)) }
+        .sorted { $0.lastPathComponent < $1.lastPathComponent }
+    let step = printer()
+    try await FingerprintCatalog.buildMissing(files: files, dir: outDir, fraction: { step("making the fingerprints", $0) })
+    for f in files {
+        let t0 = now(), ep = f.deletingPathExtension().lastPathComponent, voice = results.appendingPathComponent("\(ep)_voice.json")
+        if let rows = try JSONSerialization.jsonObject(with: Data(contentsOf: voice)) as? [[String: Any]] {
+            let srt = try? String(contentsOf: media.appendingPathComponent("subs/\(ep).srt"), encoding: .utf8)
+            let r = redecideVoiceRows(rows, translations: true, srt: srt)
+            if r.changed > 0 { try JSONSerialization.data(withJSONObject: r.rows, options: [.prettyPrinted]).write(to: voice, options: .atomic) }
+        }
+        let clips = narrationClips(episode: ep, intervals: loadNarration(names: [ep], dirs: [results], tail: NARRATION_TAIL)[0])
+        try isolateNarration(source: f, clips: clips, to: outDir.appendingPathComponent("\(ep).caf")) { step("cleaning up the narration", $0) }
+        try narrationClipKey(clips).write(to: outDir.appendingPathComponent("\(ep).key"), atomically: true, encoding: .utf8)
+        print(String(format: "%@: fingerprints made, %d clips cleaned in %.0f s", ep, clips.count, now() - t0))
+    }
+case "peakcheck":
+    // adlab peakcheck <audio>: the stretch-at-a-time peaks (used for saved fingerprints) against the all-at-once ones.
+    let x = try decode(URL(fileURLWithPath: args[2]))
+    let (S, frames, bins) = spectrogram(x)
+    let whole = Set(peaks(S, frames, bins).map { Int64($0.t) << 16 | Int64($0.f) })
+    let parts = Set(soundtrackPeaks(x.map { Int16(max(-32767, min(32767, $0 * 32767))) }).map { Int64($0.t) << 16 | Int64($0.f) })
+    print("all at once \(whole.count), in stretches \(parts.count), the same \(whole.intersection(parts).count)")
 case "soundtrack":
     // adlab soundtrack <audio> [start s] [seconds] [rate]: read the soundtrack in pieces as the app's full
     // soundtrack mode does, and compare with the same stretch read in one go. Prints the largest difference

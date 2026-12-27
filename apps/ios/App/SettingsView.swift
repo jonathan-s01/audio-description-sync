@@ -59,7 +59,7 @@ struct SettingsView: View {
                         LabeledContent("Subtitle downloads left today", value: "\(subsRemaining)")
                     }
                 } header: { Text("Subtitles") } footer: {
-                    Text("After a download, the app gets English subtitles from OpenSubtitles for each episode. They help it tell the describer apart from the characters. Without them it still works, but it's slower and less accurate. This needs a key: on opensubtitles.com, sign in, open your profile's API consumers page, add a consumer and paste its key here. It's kept in this phone's keychain.")
+                    Text("After a download, the app gets English subtitles from OpenSubtitles for each episode or film. They help it tell the describer apart from the characters. Without them it still works, but it's slower and less accurate. This needs a key: on opensubtitles.com, sign in, open your profile's API consumers page, add a consumer and paste its key here. It's kept in this phone's keychain.")
                 }
 
                 Section {

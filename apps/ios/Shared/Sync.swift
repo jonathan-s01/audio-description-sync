@@ -81,20 +81,16 @@ final class FingerprintCatalog: @unchecked Sendable {
         var H: [UInt32] = [], T: [Int32] = []
     }
 
-    /// Fingerprint one audio file. Peak memory is about 12 bytes per 16 kHz sample (an hour-long
-    /// episode: about 700 MB), so the episodes of a season are done one at a time.
-    static func makePart(_ f: URL) throws -> Part {
-        var p = Part()
-        var h: [(hash: UInt32, t: Int32)]
-        do {
-            let x = try decode(f)
-            do {
-                let (S, frames, bins) = spectrogram(x)
-                h = hashes(peaks(S, frames, bins))
-            }   // the spectrogram (the largest buffer) is freed here
-            p.audio = [Int16](repeating: 0, count: x.count)
-            for k in 0..<x.count { p.audio[k] = Int16(max(-32767, min(32767, x[k] * 32767))) }
+    /// Fingerprint one audio file. A three-hour film needs about 660 MB at its
+    /// peak (its audio, then its fingerprints), so the episodes of a season are done one at a time.
+    static func makePart(_ f: URL, progress: ((Double) -> Void)? = nil) throws -> Part {
+        var p = Part(), expected = 1
+        // Reading the file takes about two thirds of the time.
+        try decodeChunks(f, reserve: { expected = max(1, $0); p.audio.reserveCapacity($0) }) { x in
+            for v in x { p.audio.append(Int16(max(-32767, min(32767, v * 32767)))) }
+            progress?(0.65 * min(1, Double(p.audio.count) / Double(expected)))
         }
+        var h = hashes(soundtrackPeaks(p.audio) { progress?(0.65 + 0.35 * $0) })
         h.sort { $0.hash < $1.hash }
         p.H = h.map(\.hash); p.T = h.map(\.t)
         return p
@@ -125,7 +121,7 @@ final class FingerprintCatalog: @unchecked Sendable {
 
     /// Build from audio files, in memory (no saving). Order of `files` sets episode numbers.
     static func build(files: [URL]) throws -> FingerprintCatalog {
-        assemble(names: files.map { $0.deletingPathExtension().lastPathComponent }, parts: try files.map(makePart))
+        assemble(names: files.map { $0.deletingPathExtension().lastPathComponent }, parts: try files.map { try makePart($0) })
     }
 
     // MARK: Saved catalogs. The fingerprints never change for a given AD file, so each episode's are
@@ -171,10 +167,11 @@ final class FingerprintCatalog: @unchecked Sendable {
     /// Build and save, one at a time, the fingerprints of every episode that is missing or out of date
     /// in `dir`. `progress(done, total)` is called after each. Returns true if any were built.
     /// `allEpisodes`: `files` is the whole title, so saved episodes not among them are no longer in it
-    /// and are removed. Leave it false when building only some episodes (watching one), so the others'
+    /// and are removed. `fraction`: how far the episode in hand has got. Leave it false when building only some episodes (watching one), so the others'
     /// fingerprints are kept.
     @discardableResult
     static func buildMissing(files: [URL], dir: URL, allEpisodes: Bool = false,
+                             fraction: (@Sendable (Double) -> Void)? = nil,
                              progress: (@Sendable (Int, Int) async -> Void)? = nil) async throws -> Bool {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         // The old one-file catalog (format 1) and, given the whole title, episodes no longer in it.
@@ -192,12 +189,34 @@ final class FingerprintCatalog: @unchecked Sendable {
             let u = partURLs(f, dir: dir)
             try? FileManager.default.removeItem(at: u.key)
             try await Task.detached(priority: .userInitiated) {
-                try save(try makePart(f), to: u.data)
+                try save(try makePart(f, progress: fraction), to: u.data)
             }.value
             try key(for: f).write(to: u.key, atomically: true, encoding: .utf8)
             await progress?(n + 1, todo.count)
         }
         return !todo.isEmpty
+    }
+
+    /// Use fingerprints made on a Mac from the same audio file: checks the file is whole and moves it into place.
+    static func adopt(_ made: URL, for file: URL, dir: URL) -> Bool {
+        guard let fh = try? FileHandle(forReadingFrom: made), let size = try? fh.seekToEnd() else { return false }
+        defer { try? fh.close() }
+        var pos: UInt64 = 0, counts: [UInt64] = []
+        for width in [UInt64(2), 4, 4] {               // audio, hashes, times (see `save`)
+            guard (try? fh.seek(toOffset: pos)) != nil, let d = try? fh.read(upToCount: 8), d.count == 8 else { return false }
+            let n = d.withUnsafeBytes { $0.loadUnaligned(as: UInt64.self) }
+            guard n <= size / width else { return false }
+            counts.append(n); pos += 8 + n * width
+        }
+        guard pos == size, counts[0] > 0, counts[1] == counts[2] else { return false }
+        let u = partURLs(file, dir: dir), fm = FileManager.default
+        do {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            for old in [u.key, u.data] where fm.fileExists(atPath: old.path) { try fm.removeItem(at: old) }
+            try fm.moveItem(at: made, to: u.data)
+            try key(for: file).write(to: u.key, atomically: true, encoding: .utf8)
+            return true
+        } catch { return false }
     }
 
     /// Written piece by piece (no second copy of the whole part in memory), then moved into place.

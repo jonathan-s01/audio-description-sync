@@ -122,6 +122,7 @@ final class SyncController {
     private var narrationDirs: [URL] = []
     private(set) var show = ""          // cache key
     private(set) var titleID = ""
+    var isFilm: Bool { episodeFiles.count == 1 && episodeFiles[0].deletingPathExtension().lastPathComponent == "FILM" }
 
     /// Switch to a title. Fingerprints and cleaned narration are per title, so a change drops them.
     /// Episode names for the picker ("E02" -> "Episode 2: The Woman in the Hat").
@@ -192,7 +193,7 @@ final class SyncController {
             let iv = byEp[src.deletingPathExtension().lastPathComponent] ?? []
             if WatchPrep.cleaned(src, intervals: iv, key: show) == nil {
                 // Normally done when the title was prepared in the Library; make anything missing.
-                status = "Cleaning up the narration, episode \(n + 1) of \(sessionFiles.count). This happens once."
+                status = "Cleaning up the narration\(sessionFiles.count == 1 ? "" : ", episode \(n + 1) of \(sessionFiles.count)"). This happens once."
                 if !announced { announce(status); announced = true }
             }
             if let f = await WatchPrep.clean(src, intervals: iv, key: show) { out.append(f); cleanedEpisodes += 1 } else { out.append(src) }
@@ -216,14 +217,14 @@ final class SyncController {
             sessionFiles = files
         }
         if catalog == nil {
-            let what = files.count == 1 && episodeFiles.count > 1 ? "the episode's" : "the season's"
+            let what = isFilm ? "the film's" : files.count == 1 && episodeFiles.count > 1 ? "the episode's" : "the season's"
             status = "Loading \(what) fingerprints…"
             do {
                 let dir = WatchPrep.fingerprintDir(show)
                 let saved = FingerprintCatalog.isSaved(files: files, dir: dir)
                 if !saved { status = "Preparing \(what) fingerprints. This happens once."; announce(status) }
                 catalog = try await FingerprintCatalog.loadOrBuild(files: files, dir: dir).catalog
-            } catch { sessionFiles = []; fail("The episodes couldn't be prepared."); return }
+            } catch { sessionFiles = []; fail(isFilm ? "The film couldn't be prepared." : "The episodes couldn't be prepared."); return }
         }
         guard let catalog else { return }
         let engine = SyncEngine(catalog: catalog)

@@ -7,8 +7,8 @@
     python3 -I tools/process_on_mac.py run "Elf" --again    even if the phone already has its narration
 
 Copies the title's audio and subtitles from the phone, runs the app's own narration detection here
-(`adlab season`), and copies the results back. AD Sync picks them up by itself while it's open, then makes
-its fingerprints and cleans up the narration, which is quick. Set "After a download" to "Wait for my Mac to
+(`adlab season`), and copies the results back. It also makes the
+fingerprints and cleans up the narration. AD Sync picks everything up by itself while it's open. Set "After a download" to "Wait for my Mac to
 find it" in the app's Settings so the phone doesn't start on it first.
 
 Needs Xcode, Apple Intelligence on this Mac, the phone paired with Xcode (cable or same Wi-Fi) and unlocked,
@@ -130,6 +130,7 @@ def process(phone, t, again=False):
     results = [out / f"{e}_{kind}.json" for kind in ("pipeline", "voice") for e in t["episodes"]]
     # Finished here before, but not copied (say, the phone was locked): use those, unless the sound or subtitles changed.
     inputs = [f.stat().st_mtime for sub in ("ad", "subs") for f in (here / sub).iterdir()]
+    made = [out / "prepared" / f"{e}{x}" for e in t["episodes"] for x in (".fp", ".caf", ".key")]
     if again or not all(r.exists() and r.stat().st_mtime >= max(inputs) for r in results):
         for old in out.glob("*.json"):
             old.unlink()
@@ -137,14 +138,23 @@ def process(phone, t, again=False):
         with open(here / "engine_errors.txt", "w") as errors:      # mostly Apple's own notes
             if subprocess.run([str(ADLAB), "season", str(here), str(out), *t["episodes"]], stderr=errors).returncode:
                 raise RuntimeError(f"Finding the narration failed. See {errors.name}.")
-    missing = [r.name for r in results if not r.exists()]
+    if not all(m.exists() and m.stat().st_mtime >= max(r.stat().st_mtime for r in results if r.exists()) for m in made):
+        for old in made:
+            old.unlink(missing_ok=True)
+        print(f"{t['name']}: making the fingerprints and cleaning up the narration…", flush=True)
+        with open(here / "engine_errors.txt", "a") as errors:
+            if subprocess.run([str(ADLAB), "prepare", str(here), str(out), str(out / "prepared"), *t["episodes"]], stderr=errors).returncode:
+                raise RuntimeError(f"Getting it ready to watch failed. See {errors.name}.")
+    missing = [r.name for r in results + made if not r.exists()]
     if missing:
         raise RuntimeError("Missing results: " + ", ".join(missing))
     print(f"{t['name']}: copying the results to the phone…", flush=True)
     for r in results:
         phone.put(r, f"{base}/results/{r.name}")
+    for m in made:
+        phone.put(m, f"{base}/mac/{m.name}")
     marker = out / MARKER                          # last, so the app only uses a complete set
-    marker.write_text(json.dumps({"episodes": t["episodes"]}))
+    marker.write_text(json.dumps({"audio": {f.stem: f.stat().st_size for f in (here / "ad").iterdir()}}))
     phone.put(marker, f"{base}/results/{MARKER}")
     print(f"{t['name']}: done in {(time.time() - start) / 60:.1f} minutes. Open AD Sync on the phone to finish.", flush=True)
 

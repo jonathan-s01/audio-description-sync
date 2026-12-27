@@ -153,7 +153,7 @@ func loadSamples(_ url: URL) throws -> [Float] {
 /// used for playback), as 16 kHz mono, into `dest` (raw Float32, for loadSamples). Falls back to the
 /// plain mix if isolation isn't available. Written a piece at a time: holding the samples (230 MB for
 /// an hour) and a copy to save them doubled that while transcription and the language model ran too.
-func saveVoiceIsolated(_ audio: URL, tmp: URL, to dest: URL) throws {
+func saveVoiceIsolated(_ audio: URL, tmp: URL, to dest: URL, progress: ((Double) -> Void)? = nil) throws {
     let f = try AVAudioFile(forReading: audio)
     let seconds = Double(f.length) / f.processingFormat.sampleRate
     let iso = tmp.appendingPathComponent(UUID().uuidString + ".caf")
@@ -163,7 +163,7 @@ func saveVoiceIsolated(_ audio: URL, tmp: URL, to dest: URL) throws {
     let pieces = stride(from: 0.0, to: seconds, by: 60.0).map { NarrationClip(episode: "", start: $0, end: min(seconds, $0 + 60)) }
     var source = iso
     do {
-        try isolateNarration(source: audio, clips: pieces, to: iso, fadeOut: 0.02)
+        try isolateNarration(source: audio, clips: pieces, to: iso, fadeOut: 0.02, progress: progress)
     } catch {
         source = audio
     }

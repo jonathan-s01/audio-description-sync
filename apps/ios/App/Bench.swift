@@ -171,7 +171,7 @@ final class Bench {
             let srt = try String(contentsOf: srtURL, encoding: .utf8)
 
             let total = files.count
-            let r0 = try await runEpisodePipeline(audio: file, srt: srt) { msg in
+            let r0 = try await runEpisodePipeline(audio: file, srt: srt) { msg, _ in
                 Task { @MainActor in self.states[.pipeline] = .running("Episode \(n + 1) of \(total): \(msg).") }
             }
             try JSONEncoder().encode(r0.segments).write(to: docs.appendingPathComponent("\(ep)_transcript_phone.json"))
@@ -208,7 +208,7 @@ final class Bench {
             inputs.append(VoiceEpisodeInput(name: ep, audio: file, phrases: raw.compactMap(PipelinePhrase.init)))
             sources[ep] = useBundle ? "bundled Mac copy" : "phone"
         }
-        let res = try await runVoiceStage(inputs, tmp: tmp) { msg in
+        let res = try await runVoiceStage(inputs, tmp: tmp) { msg, _ in
             Task { @MainActor in self.states[.voice] = .running("\(msg.prefix(1).uppercased() + msg.dropFirst()).") }
         }
         var perEp: [[String: Any]] = []

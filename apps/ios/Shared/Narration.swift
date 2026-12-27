@@ -39,13 +39,22 @@ func narrationClips(episode: String, intervals: [(start: Double, end: Double)],
     return out
 }
 
+/// A fixed description of the clips, saved with their cleaned narration to tell whether it's still right
+/// (sorted keys: JSONEncoder's key order can change between launches, which made every start think the
+/// cleaned narration was out of date).
+func narrationClipKey(_ clips: [NarrationClip]) -> String {
+    let enc = JSONEncoder(); enc.outputFormatting = [.sortedKeys]
+    return (try? enc.encode(clips)).map { String(decoding: $0, as: UTF8.self) } ?? ""
+}
+
 enum IsolationError: Error { case unavailable, render(String) }
 
 /// Write a voice-isolated copy of `clips` from `source` (an AD mix) to `dest`: same sample rate and
 /// length as the source, mono, Apple Lossless, silent outside the clips (20 ms fade in, `fadeOut` s out:
 /// a line's last sound is a soft tail, and a 20 ms cut there sounded harsh).
 /// Each clip is processed with `preRoll` s of audio before it so the model has settled.
-func isolateNarration(source: URL, clips: [NarrationClip], to dest: URL, preRoll: Double = 1.0, fadeOut: Double = 0.08) throws {
+func isolateNarration(source: URL, clips: [NarrationClip], to dest: URL, preRoll: Double = 1.0, fadeOut: Double = 0.08,
+                      progress: ((Double) -> Void)? = nil) throws {
     let file = try AVAudioFile(forReading: source)
     let sr = file.processingFormat.sampleRate
     let mono = AVAudioFormat(standardFormatWithSampleRate: sr, channels: 1)!
@@ -92,7 +101,8 @@ func isolateNarration(source: URL, clips: [NarrationClip], to dest: URL, preRoll
     player.scheduleBuffer(warm, at: nil)
     for _ in 0..<12 { _ = try engine.renderOffline(block, to: rendered) }
 
-    for c in clips.sorted(by: { $0.start < $1.start }) {
+    for (done, c) in clips.sorted(by: { $0.start < $1.start }).enumerated() {
+        progress?(Double(done) / Double(clips.count))
         let a = max(written, AVAudioFramePosition(c.start * sr))        // clips never overlap what's written
         let b = min(file.length, AVAudioFramePosition(c.end * sr))
         guard b > a else { continue }

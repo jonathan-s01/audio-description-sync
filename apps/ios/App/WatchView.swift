@@ -63,7 +63,7 @@ struct WatchView: View {
             List {
                 if sync.titleName.isEmpty {
                     Section {
-                        Text("Nothing to watch yet. Add a show or movie in the Library. When it's ready, choose an episode there.")
+                        Text("Nothing to watch yet. Add a show or movie in the Library. When it's ready, choose it there.")
                         Button("Go to the Library") { nav.tab = .library }
                     }
                 } else {
@@ -116,7 +116,7 @@ struct WatchView: View {
                             }
                         }
                     } footer: {
-                        Text("Wear headphones and keep the phone where it can hear the TV. Pause here when you pause the TV, and Re-sync after an ad break or a skip. When the next episode starts, choose it here.")
+                        Text("Wear headphones and keep the phone where it can hear the TV. Pause here when you pause the TV, and Re-sync after an ad break or a skip.\(sync.isFilm ? "" : " When the next episode starts, choose it here.")")
                     }
                     Section {
                         if sync.soundtrackOnly {

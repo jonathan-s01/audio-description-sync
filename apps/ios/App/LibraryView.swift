@@ -75,8 +75,30 @@ struct LibraryView: View {
         switch t.stage {
         case .downloading where vault.downloading != nil: return "Downloading, \(Int(vault.progress * 100)) percent."
         case .ready: return sync.titleID == t.id && sync.isListening ? "Now watching." : "Ready to watch."
-        default: return t.message
+        default: return t.message + (library.progress(t).map { " \(Int($0 * 100)) percent." } ?? "")
         }
+    }
+}
+
+/// What a title is doing now, with a progress bar when it's known how far it has got.
+struct StepView: View {
+    let t: LibraryTitle
+    @Environment(Library.self) private var library
+
+    var body: some View {
+        let part = library.progress(t)
+        VStack(alignment: .leading, spacing: 6) {
+            Text(t.message.isEmpty ? "Getting it ready." : t.message)
+            if let part {
+                ProgressView(value: part)
+                Text("\(Int(part * 100)) percent").font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        // One stop for VoiceOver, with the percentage as its value.
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(t.message.isEmpty ? "Getting it ready." : t.message)
+        .accessibilityValue(part.map { "\(Int($0 * 100)) percent" } ?? "")
+        .accessibilityAddTraits(.updatesFrequently)
     }
 }
 
@@ -143,8 +165,8 @@ struct AddTitleView: View {
                 onAdded()
             }
             Button("Cancel", role: .cancel) {}
-        } message: { _ in
-            Text("The app downloads it, gets subtitles and finds the narration, about a minute per episode. Keep the app open. This uses 1 of today's \(AudioVault.appLimit) AudioVault downloads (\(vault.downloadsToday) used).")
+        } message: { item in
+            Text("The app downloads it, gets subtitles and finds the narration\(item.kind == .movie ? ". A film can take a while" : ", about a minute per episode"). Keep the app open. This uses 1 of today's \(AudioVault.appLimit) AudioVault downloads (\(vault.downloadsToday) used).")
         }
     }
 
@@ -191,8 +213,7 @@ struct TitleView: View {
                     }
                 } else {
                     Section {
-                        Text(t.message.isEmpty ? "Getting it ready." : t.message)
-                            .accessibilityAddTraits(.updatesFrequently)
+                        StepView(t: t)
                         if (t.stage == .needsProcessing || (t.stage == .failed && !t.episodes.isEmpty)) {
                             Button("Find the narration") { Task { await library.process(t) } }
                                 .disabled(library.processingID != nil)
@@ -201,7 +222,7 @@ struct TitleView: View {
                                 .accessibilityHint("Ready much sooner. You hear the programme and the describer together, in time with the TV.")
                         }
                     } footer: {
-                        Text("After a download the app gets subtitles and finds the narration by itself, about a minute per episode. Keep the app open. You can choose an episode here when it's ready.")
+                        Text("After a download the app gets subtitles and finds the narration by itself\(t.isFilm ? ". A film can take a while" : ", about a minute per episode"). Keep the app open. You can \(t.isFilm ? "watch it from here" : "choose an episode here") when it's ready.")
                     }
                 }
                 Section {
@@ -266,9 +287,9 @@ struct ManageTitleView: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityAddTraits(.isButton)
                 .accessibilityValue(current ? "Now watching" : "")
-                .accessibilityHint("Opens Watch and starts listening for this episode.")
-                .accessibilityActions { Button("Watch this episode") { watch(t, s.id) } }
-                .contextMenu { Button("Watch this episode") { watch(t, s.id) } }
+                .accessibilityHint("Opens Watch and starts listening for this \(t.isFilm ? "film" : "episode").")
+                .accessibilityActions { Button(t.isFilm ? "Watch this film" : "Watch this episode") { watch(t, s.id) } }
+                .contextMenu { Button(t.isFilm ? "Watch this film" : "Watch this episode") { watch(t, s.id) } }
         } else {
             label.accessibilityElement(children: .combine)
         }
@@ -276,7 +297,7 @@ struct ManageTitleView: View {
 
     var body: some View {
         if let t = library.titles.first(where: { $0.id == id }) {
-            let film = t.episodes == ["FILM"]
+            let film = t.isFilm
             let subs = library.subtitleCount(t), missingSubs = !t.episodes.isEmpty && subs < t.episodes.count
             // The title's own status only when it says something the episodes don't: busy or stuck.
             let showMessage = t.stage != .ready || library.processingID == t.id || library.fetchingSubtitlesID == t.id
@@ -288,7 +309,7 @@ struct ManageTitleView: View {
                             let names = library.episodeNames(t)
                             ForEach(statuses) { s in episodeRow(s, t, name: film ? t.name : (names[s.id] ?? s.id)) }
                         } else {
-                            Text("Checking the episodes…")
+                            Text(film ? "Checking the film…" : "Checking the episodes…")
                         }
                     } header: {
                         if film { Text("Film") } else {
@@ -298,10 +319,10 @@ struct ManageTitleView: View {
                 }
                 Section {
                     if showMessage && !t.message.isEmpty {
-                        Text(t.message).accessibilityAddTraits(.updatesFrequently)
+                        StepView(t: t)
                     }
                     if missingSubs {
-                        LabeledContent("Subtitles", value: "\(subs) of \(t.episodes.count)")
+                        LabeledContent("Subtitles", value: film ? "None" : "\(subs) of \(t.episodes.count)")
                         Button("Get subtitles from OpenSubtitles") { Task { await library.fetchSubtitles(t) } }
                             .disabled(library.fetchingSubtitlesID != nil || library.processingID != nil)
                             .accessibilityHint("Subtitles help the app tell the describer apart from the characters.")
@@ -315,7 +336,7 @@ struct ManageTitleView: View {
                         let again = t.stage == .ready && t.soundtrackOnly != true
                         Button(again ? "Find the narration again" : "Find the narration") { Task { await library.process(t, fresh: again) } }
                             .disabled(library.processingID != nil)
-                            .accessibilityHint("About a minute per episode. Keep the app open.")
+                            .accessibilityHint(film ? "A film can take a while. Keep the app open." : "About a minute per episode. Keep the app open.")
                         if t.stage != .ready {
                             Button("Use the full soundtrack instead") { Task { await library.prepareSoundtrack(t) } }
                                 .disabled(library.processingID != nil)
@@ -334,7 +355,7 @@ struct ManageTitleView: View {
                         NavigationLink(value: LibraryRoute.subtitles(t.id)) {
                             Text(statuses.map { "Subtitles, " + SubtitlesView.summary($0) } ?? "Subtitles")
                         }
-                        .accessibilityHint("Check how well each episode's subtitles match, and choose a different version.")
+                        .accessibilityHint(film ? "Check how well the subtitles match, and choose a different version." : "Check how well each episode's subtitles match, and choose a different version.")
                     }
                     Button("Delete from library", role: .destructive) { confirmDelete = true }
                 }
@@ -351,7 +372,7 @@ struct ManageTitleView: View {
                           allowsMultipleSelection: true) { r in
                 if case .success(let urls) = r {
                     let n = importingResults ? 0 : library.importSubtitles(urls, for: t)
-                    importMessage = importingResults ? library.importResults(urls, for: t) : n == 0 ? "None of those files matched an episode." : "Added subtitles for \(n) episode\(n == 1 ? "" : "s")."
+                    importMessage = importingResults ? library.importResults(urls, for: t) : n == 0 ? (film ? "That file couldn't be read." : "None of those files matched an episode.") : film ? "Subtitles added." : "Added subtitles for \(n) episode\(n == 1 ? "" : "s")."
                     AccessibilityNotification.Announcement(importMessage).post()
                 }
             }

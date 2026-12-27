@@ -83,6 +83,54 @@ func spectrogram(_ x: [Float]) -> (S: [Float], frames: Int, bins: Int) {
     return (S, frames, bins)
 }
 
+/// The same peaks as `peaks(spectrogram(x))`, for a whole soundtrack: worked out a stretch at a time from
+/// 16-bit samples, so a film needs a few hundred megabytes rather than nearly 3 GB (which can close the app).
+func soundtrackPeaks(_ audio: [Int16], progress: ((Double) -> Void)? = nil) -> [(t: Int32, f: Int16)] {
+    let bins = BIN_HI - BIN_LO, frames = max(0, (audio.count - NFFT) / HOP + 1)
+    guard frames > 0 else { return [] }
+    let fft = vDSP.FFT(log2n: vDSP_Length(10), radix: .radix2, ofType: DSPSplitComplex.self)!
+    let window = vDSP.window(ofType: Float.self, usingSequence: .hanningDenormalized, count: NFFT, isHalfWindow: false)
+    var frame = [Float](repeating: 0, count: NFFT), mag = [Float](repeating: 0, count: NFFT / 2)
+    var re = [Float](repeating: 0, count: NFFT / 2), im = [Float](repeating: 0, count: NFFT / 2)
+    /// Log magnitudes of some frames, laid out [frame][bin].
+    func magnitudes(_ which: StrideTo<Int>) -> [Float] {
+        var out = [Float](); out.reserveCapacity(which.underestimatedCount * bins)
+        audio.withUnsafeBufferPointer { ap in
+            for f in which {
+                for k in 0..<NFFT { frame[k] = Float(ap[f * HOP + k]) / 32767 * window[k] }
+                re.withUnsafeMutableBufferPointer { rp in im.withUnsafeMutableBufferPointer { ip in
+                    var sc = DSPSplitComplex(realp: rp.baseAddress!, imagp: ip.baseAddress!)
+                    frame.withUnsafeBufferPointer { fp in
+                        fp.baseAddress!.withMemoryRebound(to: DSPComplex.self, capacity: NFFT / 2) { vDSP_ctoz($0, 2, &sc, 1, vDSP_Length(NFFT / 2)) }
+                    }
+                    fft.forward(input: sc, output: &sc)
+                    vDSP.squareMagnitudes(sc, result: &mag)
+                } }
+                for b in 0..<bins { out.append(0.5 * logf(mag[BIN_LO + b] + 1e-12)) }
+            }
+        }
+        return out
+    }
+    // Each bin's median over the whole soundtrack, from every 8th frame.
+    let sampled = magnitudes(stride(from: 0, to: frames, by: 8)), n = sampled.count / bins
+    let medians = (0..<bins).map { b -> Float in
+        var col = (0..<n).map { sampled[$0 * bins + b] }
+        col.sort()
+        return col[n / 2]
+    }
+    // Stretches overlap by the reach of the peak test, so a peak near an edge is judged on everything around it.
+    let stretch = 4096, reach = PEAK_T / 2
+    var out = [(t: Int32, f: Int16)]()
+    for start in stride(from: 0, to: frames, by: stretch) {
+        progress?(Double(start) / Double(frames))
+        let a = max(0, start - reach), end = min(frames, start + stretch), b = min(frames, end + reach)
+        var S = magnitudes(stride(from: a, to: b, by: 1))
+        for f in 0..<(b - a) { for k in 0..<bins { S[f * bins + k] -= medians[k] } }
+        for p in peaks(S, b - a, bins) where Int(p.t) + a >= start && Int(p.t) + a < end { out.append((p.t + Int32(a), p.f)) }
+    }
+    return out
+}
+
 /// Peaks: points equal to the max of their PEAK_T x PEAK_F neighbourhood (separable max filter).
 func peaks(_ S: [Float], _ frames: Int, _ bins: Int) -> [(t: Int32, f: Int16)] {
     var A = [Float](repeating: 0, count: S.count)

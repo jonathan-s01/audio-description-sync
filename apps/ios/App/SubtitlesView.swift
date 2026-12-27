@@ -46,7 +46,7 @@ struct SubtitlesView: View {
 
     var body: some View {
         if let t = library.titles.first(where: { $0.id == id }) {
-            let film = t.episodes == ["FILM"]
+            let film = t.isFilm
             List {
                 Section {
                     if let statuses {
@@ -68,7 +68,7 @@ struct SubtitlesView: View {
                     Text(statuses.map { "Subtitles: " + Self.summary($0) } ?? "Subtitles")
                 }
                 if library.processingID == t.id {
-                    Section { Text(t.message).accessibilityAddTraits(.updatesFrequently) }
+                    Section { StepView(t: t) }
                 }
             }
             .navigationTitle("Subtitles")
@@ -103,7 +103,7 @@ struct SubtitleVersionsView: View {
         Task {
             do {
                 try await library.useSubtitles(t, episode: episode, version: v)
-                say("Subtitles changed. Finding the narration for this episode again. Keep the app open.")
+                say("Subtitles changed. Finding the narration for this \(t.isFilm ? "film" : "episode") again. Keep the app open.")
             } catch {
                 say("Couldn't change the subtitles. \(error.localizedDescription)")
             }
@@ -121,7 +121,7 @@ struct SubtitleVersionsView: View {
 
     var body: some View {
         if let t = library.titles.first(where: { $0.id == id }) {
-            let name = t.episodes == ["FILM"] ? t.name : (library.episodeNames(t)[episode] ?? episode)
+            let name = t.isFilm ? t.name : (library.episodeNames(t)[episode] ?? episode)
             let s = statuses?.first { $0.id == episode }
             let inUse = s?.subtitleSource?.version?.fileID
             let busy = library.processingID != nil || working == "Downloading these subtitles…"
@@ -139,7 +139,7 @@ struct SubtitleVersionsView: View {
                         .accessibilityElement(children: .combine)
                     }
                     if let working { Text(working).accessibilityAddTraits(.updatesFrequently) }
-                    if library.processingID == t.id { Text(t.message).accessibilityAddTraits(.updatesFrequently) }
+                    if library.processingID == t.id { StepView(t: t) }
                 } header: { Text(name) }
 
                 Section {
@@ -154,7 +154,7 @@ struct SubtitleVersionsView: View {
                             } else {
                                 Button(describe(v)) { choose(v, t) }
                                     .disabled(busy)
-                                    .accessibilityHint("Uses this version, then finds this episode's narration again.")
+                                    .accessibilityHint("Uses this version, then finds this \(t.isFilm ? "film" : "episode")'s narration again.")
                             }
                         }
                     } else {
@@ -169,7 +169,7 @@ struct SubtitleVersionsView: View {
                 Section {
                     Button("Add a subtitle file") { importing = true }
                         .disabled(busy)
-                        .accessibilityHint("Uses an SRT file from Files for this episode, whatever it's called.")
+                        .accessibilityHint("Uses an SRT file from Files for this \(t.isFilm ? "film" : "episode"), whatever it's called.")
                 }
                 if busy && library.processingID != nil && library.processingID != t.id {
                     Section { Text("Another title is being processed. You can change subtitles when it's done.") }
@@ -181,7 +181,7 @@ struct SubtitleVersionsView: View {
             .fileImporter(isPresented: $importing, allowedContentTypes: [UTType(filenameExtension: "srt") ?? .plainText, .plainText]) { r in
                 if case .success(let url) = r {
                     say(library.useSubtitleFile(url, for: t, episode: episode)
-                        ? "Subtitles changed. Finding the narration for this episode again. Keep the app open."
+                        ? "Subtitles changed. Finding the narration for this \(t.isFilm ? "film" : "episode") again. Keep the app open."
                         : "That file couldn't be read.")
                 }
             }

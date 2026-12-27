@@ -4,9 +4,9 @@
 #   DEVICE = <iPhone UDID>   (find it with: xcrun devicectl list devices)
 #   BUNDLE_ID = <an ID of your own>   (only if signing says com.andadapt.adlab isn't available to your team)
 -include local.mk
-# A failed xcodebuild must stop the install (xcbeautify alone always exits 0).
+# A failed xcodebuild must stop the install (xcbeautify alone always exits 0): hence pipefail below, set in
+# the command itself because macOS's make (3.81) ignores .SHELLFLAGS.
 SHELL = /bin/bash
-.SHELLFLAGS = -o pipefail -c
 # Which show's results folder `make results` copies into (the app currently bundles South Park).
 SHOW ?= south-park-s28
 BUNDLE_ID ?= com.andadapt.adlab
@@ -21,7 +21,7 @@ project:
 	mkdir -p LocalResources
 	xcodegen generate
 build: check-device check-team project
-	xcodebuild -project ADLab.xcodeproj -scheme ADLab -configuration Release \
+	set -o pipefail; xcodebuild -project ADLab.xcodeproj -scheme ADLab -configuration Release \
 	  -destination id=$(DEVICE) -derivedDataPath build -allowProvisioningUpdates \
 	  DEVELOPMENT_TEAM=$(TEAM) PRODUCT_BUNDLE_IDENTIFIER=$(BUNDLE_ID) build | xcbeautify
 install: check-device build
