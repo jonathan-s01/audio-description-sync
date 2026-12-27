@@ -110,7 +110,7 @@ def build():
         sys.exit("The Mac engine didn't build. Is Xcode selected? (sudo xcode-select -s /Applications/Xcode.app)")
 
 
-def process(phone, t):
+def process(phone, t, again=False):
     base, here = f"Documents/Library/{t['id']}", ROOT / "work/phone" / t["id"]
     start = time.time()
     print(f"{t['name']}: copying from the phone…", flush=True)
@@ -127,12 +127,16 @@ def process(phone, t):
                 part.rename(here / local / name)
     out = here / "out"
     out.mkdir(exist_ok=True)
-    for old in out.glob("*.json"):
-        old.unlink()
-    print(f"{t['name']}: finding the narration…", flush=True)
-    if subprocess.run([str(ADLAB), "season", str(here), str(out), *t["episodes"]]).returncode:
-        raise RuntimeError("Finding the narration failed. The message above says why.")
     results = [out / f"{e}_{kind}.json" for kind in ("pipeline", "voice") for e in t["episodes"]]
+    # Finished here before, but not copied (say, the phone was locked): use those, unless the sound or subtitles changed.
+    inputs = [f.stat().st_mtime for sub in ("ad", "subs") for f in (here / sub).iterdir()]
+    if again or not all(r.exists() and r.stat().st_mtime >= max(inputs) for r in results):
+        for old in out.glob("*.json"):
+            old.unlink()
+        print(f"{t['name']}: finding the narration…", flush=True)
+        with open(here / "engine_errors.txt", "w") as errors:      # mostly Apple's own notes
+            if subprocess.run([str(ADLAB), "season", str(here), str(out), *t["episodes"]], stderr=errors).returncode:
+                raise RuntimeError(f"Finding the narration failed. See {errors.name}.")
     missing = [r.name for r in results if not r.exists()]
     if missing:
         raise RuntimeError("Missing results: " + ", ".join(missing))
@@ -162,7 +166,7 @@ def main():
         if not found:
             print("No titles.")
         return
-    todo = [t for t in found if t["episodes"] and (waiting(t) or (a.name and t["stage"] != "processing" and (a.again or not has_narration(t))))]
+    todo = [t for t in found if t["episodes"] and (waiting(t) or (a.name and (a.again or not has_narration(t))))]
     if not todo:
         print("Nothing is waiting. To redo a title, give its name and --again.")
         return
@@ -170,7 +174,7 @@ def main():
     failed = 0
     for t in todo:
         try:
-            process(phone, t)
+            process(phone, t, a.again)
         except RuntimeError as e:
             failed += 1
             print(f"{t['name']}: {e}", file=sys.stderr)
