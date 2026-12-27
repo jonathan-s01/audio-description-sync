@@ -39,7 +39,7 @@ You need a Mac with Xcode (the app targets iOS 27), XcodeGen and xcbeautify (`br
    If signing says `com.andadapt.adlab` isn't available to your team, also add `BUNDLE_ID = <an ID of your own>`.
 
    To find the UDID, run `xcrun devicectl list devices`.
-2. Optional, for automatic subtitles: create an API consumer in your opensubtitles.com profile (under "API consumers"). Put its key in `apps/ios/LocalResources/opensubtitles_key.txt`, which git also ignores. Without a key the app still works, but you add subtitle files yourself and it's slower and less accurate.
+2. Optional, for automatic subtitles: create an API consumer in your opensubtitles.com profile (under "API consumers"). Paste its key in the app's Settings, or build it in by putting it in `apps/ios/LocalResources/opensubtitles_key.txt`, which git also ignores. Without a key the app still works, but you add subtitle files yourself and it's slower and less accurate.
 3. Build and install: `make -C apps/ios install`. To launch it from the Mac: `make -C apps/ios run`.
 
 ## Finding the narration on a Mac

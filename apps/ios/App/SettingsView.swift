@@ -14,6 +14,8 @@ struct SettingsView: View {
     @State private var showLogin = false
     @AppStorage("sync.saveMic") private var saveMic = true
     @State private var hasSubtitleKey = false
+    @State private var ownKey = SubtitleKey.load() != nil
+    @State private var newKey = ""
     @AppStorage("tuning.show") private var showFilter = "all"
     @AppStorage("tuning.skipAnswered") private var skipAnswered = true
     @AppStorage("tuning.autoplay") private var autoplay = false
@@ -41,12 +43,23 @@ struct SettingsView: View {
                 Section {
                     Toggle("Get subtitles automatically", isOn: $autoSubtitles)
                     LabeledContent("Language", value: "English")
-                    LabeledContent("OpenSubtitles", value: hasSubtitleKey ? "Connected" : "No app key")
+                    LabeledContent("OpenSubtitles", value: hasSubtitleKey ? "Key added" : "No key")
+                    if ownKey {
+                        Button("Remove my OpenSubtitles key", role: .destructive) { setKey(nil) }
+                    } else {
+                        SecureField("OpenSubtitles API key", text: $newKey)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .submitLabel(.done)
+                            .onSubmit { saveKey() }
+                        Button("Save key") { saveKey() }
+                            .disabled(newKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
                     if subsRemaining >= 0, Calendar.current.isDateInToday(Date(timeIntervalSince1970: subsRemainingAt)) {
                         LabeledContent("Subtitle downloads left today", value: "\(subsRemaining)")
                     }
                 } header: { Text("Subtitles") } footer: {
-                    Text("After a download, the app gets English subtitles from OpenSubtitles for each episode. They help it tell the describer apart from the characters. Without them it still works, but it's slower and less accurate.")
+                    Text("After a download, the app gets English subtitles from OpenSubtitles for each episode. They help it tell the describer apart from the characters. Without them it still works, but it's slower and less accurate. This needs a key: on opensubtitles.com, sign in, open your profile's API consumers page, add a consumer and paste its key here. It's kept in this phone's keychain.")
                 }
 
                 Section {
@@ -125,6 +138,20 @@ struct SettingsView: View {
             .navigationTitle("Settings")
             .sheet(isPresented: $showLogin) { AudioVaultLoginView() }
             .task { syncController.loadAdjustment(); await vault.refreshSignedIn(); hasSubtitleKey = await OpenSubtitles.shared.hasKey }
+        }
+    }
+
+    private func saveKey() {
+        let k = newKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !k.isEmpty { setKey(k) }
+    }
+
+    private func setKey(_ key: String?) {
+        Task {
+            let ok = await OpenSubtitles.shared.setKey(key)
+            hasSubtitleKey = await OpenSubtitles.shared.hasKey
+            if ok { ownKey = key != nil; newKey = "" }
+            AccessibilityNotification.Announcement(!ok ? "The key couldn't be saved." : key == nil ? "Key removed." : "Key saved.").post()
         }
     }
 }

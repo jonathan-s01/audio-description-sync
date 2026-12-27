@@ -10,6 +10,7 @@
 // Steps: find the show or film (/features), search its English subtitles per episode (/subtitles),
 // then /download gives a temporary link to the .srt.
 import Foundation
+import Security
 
 enum SubtitleError: Error, LocalizedError {
     case noKey, notFound(String), http(Int, String), quota(String)
@@ -55,14 +56,43 @@ struct SubtitleVersion: Identifiable, Sendable, Codable {
     var id: Int { fileID }
 }
 
+/// The viewer's own OpenSubtitles key, kept in the phone's keychain.
+enum SubtitleKey {
+    private static let item: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "opensubtitles", kSecAttrAccount as String: "api-key"]
+
+    static func load() -> String? {
+        var out: CFTypeRef?
+        let q = item.merging([kSecReturnData as String: true]) { $1 }
+        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let d = out as? Data else { return nil }
+        return String(data: d, encoding: .utf8)
+    }
+
+    static func save(_ key: String?) -> Bool {
+        let gone = SecItemDelete(item as CFDictionary)
+        guard gone == errSecSuccess || gone == errSecItemNotFound else { return false }
+        guard let key else { return true }
+        let q = item.merging([kSecValueData as String: Data(key.utf8), kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]) { $1 }
+        return SecItemAdd(q as CFDictionary, nil) == errSecSuccess
+    }
+}
+
 actor OpenSubtitles {
     static let shared = OpenSubtitles()
     private let api = URL(string: "https://api.opensubtitles.com/api/v1/")!
-    private let key: String? = Bundle.main.url(forResource: "opensubtitles_key", withExtension: "txt")
+    /// The key built into the app, if any. One entered in Settings is used instead of it.
+    private static let builtInKey: String? = Bundle.main.url(forResource: "opensubtitles_key", withExtension: "txt")
         .flatMap { try? String(contentsOf: $0, encoding: .utf8) }?.trimmingCharacters(in: .whitespacesAndNewlines)
+    private var key: String? = SubtitleKey.load() ?? OpenSubtitles.builtInKey
     private var lastRequest = Date.distantPast
 
     var hasKey: Bool { key?.isEmpty == false }
+
+    /// Use the key the viewer entered in Settings, or go back to the built-in one (nil). False if it couldn't be saved.
+    func setKey(_ new: String?) -> Bool {
+        guard SubtitleKey.save(new) else { return false }
+        key = new ?? Self.builtInKey
+        return true
+    }
 
     private func request(_ path: String, query: [(String, String)] = [], body: [String: Any]? = nil) async throws -> [String: Any] {
         guard let key, !key.isEmpty else { throw SubtitleError.noKey }
