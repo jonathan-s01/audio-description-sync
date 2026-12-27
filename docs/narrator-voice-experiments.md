@@ -2,6 +2,8 @@
 
 Date: 2026-12-06. Mac only. The app code (`apps/ios/Shared`) was not changed; the tests rerun the voice step on saved transcripts with `tools/voicexp`.
 
+> **Update:** the four changes suggested at the end went into the app on 2026-12-06 (`apps/ios/Shared/VoiceModel.swift` and `Pipeline.swift`). "Today's app" below means the app before them.
+
 ## Short answer
 
 - **With subtitles:** two changes, both generic, move Bob's Burgers from 97.2% to 99.2% precision (word by word) and recall from 95.5% to 96.1 to 96.6%. South Park was already near the ceiling and gains a little.
@@ -67,7 +69,7 @@ Notes:
 - Without subtitles, the language model still reads every phrase: about 2 minutes an episode on the Mac.
 - VGGish is in the iOS 27.2 SDK (`MLSoundClassifier.ModelParameters.FeatureExtractorType.vggish`, iOS 15 and later). This is checked against the SDK only; it hasn't run on the phone.
 
-## Suggested app changes (not made)
+## Suggested app changes (made on 2026-12-06)
 
 1. Voice step: VGGish features, on voice-isolated audio.
 2. "Add" rule: allow up to 60% subtitle match when the voice score is above 0.7.

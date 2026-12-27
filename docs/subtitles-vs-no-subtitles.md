@@ -2,12 +2,14 @@
 
 Date: 2026-11-30. Mac run of the shared pipeline code (`apps/ios/Shared`), the same code the phone uses.
 
+> **Update:** the "Bug found" below was fixed on 2026-12-06. Without subtitles, the app now learns the describer's voice from the credit lines they read, over a few rounds, and asks for subtitles if it finds none. See [narrator-voice-experiments.md](narrator-voice-experiments.md). The numbers and suggestions below are from before that.
+
 ## Short answer
 
 - **With subtitles, the app finds about the right amount of narration, and nearly all of it is real.**
 - **Without subtitles, it finds the same real narration, but adds 2 to 3 times as many character lines on top.** Played back, those would repeat dialogue over the TV.
 - Without subtitles, preparation also takes 3 to 5 times longer, because the language model has to read every line instead of about 1 in 5 (South Park) or 1 in 10 (Bob's Burgers).
-- The app can't currently prepare a show with no subtitles at all. See "Bug found" below.
+- When this was written, the app couldn't prepare a show with no subtitles at all. See "Bug found" below.
 
 ## What was tested
 
