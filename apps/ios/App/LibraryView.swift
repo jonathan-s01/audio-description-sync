@@ -196,6 +196,9 @@ struct TitleView: View {
                         if (t.stage == .needsProcessing || (t.stage == .failed && !t.episodes.isEmpty)) {
                             Button("Find the narration") { Task { await library.process(t) } }
                                 .disabled(library.processingID != nil)
+                            Button("Use the full soundtrack instead") { Task { await library.prepareSoundtrack(t) } }
+                                .disabled(library.processingID != nil)
+                                .accessibilityHint("Ready much sooner. You hear the programme and the describer together, in time with the TV.")
                         }
                     } footer: {
                         Text("After a download the app gets subtitles and finds the narration by itself, about a minute per episode. Keep the app open. You can choose an episode here when it's ready.")
@@ -228,6 +231,7 @@ struct ManageTitleView: View {
     @Environment(AppNavigation.self) private var nav
     @AppStorage(Developer.key) private var developer = false
     @State private var importing = false
+    @State private var importingResults = false
     @State private var importMessage = ""
     @State private var confirmDelete = false
     @State private var statuses: [EpisodeStatus]?
@@ -240,7 +244,7 @@ struct ManageTitleView: View {
     private func episodeStatus(_ s: EpisodeStatus, _ t: LibraryTitle) -> String {
         if library.processingID == t.id && library.currentEpisode == s.id { return "Working on it now. \(t.message)" }
         let subs = s.subtitles ? "" : " No subtitles."
-        if s.ready { return "Ready." + subs }
+        if s.ready { return s.soundtrackOnly ? "Ready, full soundtrack." : "Ready." + subs }
         let steps = [("narration found", s.narration), ("describer's voice checked", s.voice),
                      ("fingerprints made", s.fingerprints), ("narration cleaned up", s.cleaned)]
         let done = steps.filter(\.1).map(\.0), todo = steps.filter { !$0.1 }.map(\.0)
@@ -303,16 +307,24 @@ struct ManageTitleView: View {
                             .accessibilityHint("Subtitles help the app tell the describer apart from the characters.")
                     }
                     if missingSubs {
-                        Button("Add subtitle files") { importing = true }
+                        Button("Add subtitle files") { importingResults = false; importing = true }
                             .accessibilityHint("Subtitles help the app tell the describer apart from the characters. After adding them, find the narration again.")
                     }
                     if !importMessage.isEmpty { Text(importMessage) }
                     if t.stage == .needsProcessing || t.stage == .ready || (t.stage == .failed && !t.episodes.isEmpty) {
-                        Button(t.stage == .ready ? "Find the narration again" : "Find the narration") { Task { await library.process(t, fresh: t.stage == .ready) } }
+                        let again = t.stage == .ready && t.soundtrackOnly != true
+                        Button(again ? "Find the narration again" : "Find the narration") { Task { await library.process(t, fresh: again) } }
                             .disabled(library.processingID != nil)
                             .accessibilityHint("About a minute per episode. Keep the app open.")
+                        if t.stage != .ready {
+                            Button("Use the full soundtrack instead") { Task { await library.prepareSoundtrack(t) } }
+                                .disabled(library.processingID != nil)
+                        }
+                        Button("Add results from a Mac") { importingResults = true; importing = true }
+                            .disabled(library.processingID != nil)
+                            .accessibilityHint("Choose the pipeline and voice files a Mac made for this title.")
                     }
-                    if developer, t.stage == .ready, !library.isWatchPrepared(t) {
+                    if developer, t.stage == .ready, t.soundtrackOnly != true, !library.isWatchPrepared(t) {
                         Button("Prepare for watching") { Task { await library.prepareForWatching(t) } }
                             .disabled(library.processingID != nil)
                     }
@@ -330,16 +342,16 @@ struct ManageTitleView: View {
             .navigationTitle("Manage")
             // Look again whenever the title's progress changes.
             .task(id: "\(t.message)|\(library.processingID ?? "")|\(library.currentEpisode ?? "")") {
-                let audio = library.audioFiles(t), folder = library.folder(t), key = library.cacheKey(t)
+                let audio = library.audioFiles(t), folder = library.folder(t), key = library.cacheKey(t), soundtrackOnly = t.soundtrackOnly == true
                 statuses = await Task.detached(priority: .utility) {
-                    Library.episodeStatuses(audio: audio, folder: folder, cacheKey: key)
+                    Library.episodeStatuses(audio: audio, folder: folder, cacheKey: key, soundtrackOnly: soundtrackOnly)
                 }.value
             }
-            .fileImporter(isPresented: $importing, allowedContentTypes: [UTType(filenameExtension: "srt") ?? .plainText, .plainText],
+            .fileImporter(isPresented: $importing, allowedContentTypes: importingResults ? [.json] : [UTType(filenameExtension: "srt") ?? .plainText, .plainText],
                           allowsMultipleSelection: true) { r in
                 if case .success(let urls) = r {
-                    let n = library.importSubtitles(urls, for: t)
-                    importMessage = n == 0 ? "None of those files matched an episode." : "Added subtitles for \(n) episode\(n == 1 ? "" : "s")."
+                    let n = importingResults ? 0 : library.importSubtitles(urls, for: t)
+                    importMessage = importingResults ? library.importResults(urls, for: t) : n == 0 ? "None of those files matched an episode." : "Added subtitles for \(n) episode\(n == 1 ? "" : "s")."
                     AccessibilityNotification.Announcement(importMessage).post()
                 }
             }

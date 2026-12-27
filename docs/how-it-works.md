@@ -21,12 +21,19 @@ We do not need the video or a clean soundtrack.
 
 Result: South Park S28 (5 episodes) takes about 4 minutes on the phone, and matches the Mac pipeline at 98 to 100% of narration time.
 
+**Leaving out steps 1 to 5.** Two choices save the phone the work of finding the narration:
+
+- **On a Mac:** `tools/process_on_mac.py` copies a title's audio and subtitles from the phone, runs the same detection code, and copies the results back. The app then only makes the fingerprints and cleans up the narration clips. A small marker file is copied last, so the app never uses half a set of results.
+- **Full soundtrack:** the app can play the whole AD mix in time with the TV instead of the describer alone. That needs only the fingerprints.
+
 ## Step 2: watching (sync)
 
 1. **Find the place.** The microphone audio is fingerprinted continuously and looked up against the chosen episode (or the whole season, if the viewer isn't sure which). Each lookup uses 4 seconds of audio, or 8 if 4 finds nothing. A lock needs two recent lookups that agree on the episode and on where it started, to within 0.1 seconds.
 2. **Go with the show.** TV playback runs at a fixed rate, so after a lock the app plays narration on a steady clock. For about 15 seconds it double-checks the lock. After that it runs freely and only makes small corrections on strong matches. It never drops the lock just because a scene is quiet or the describer is talking over it.
 3. **The viewer is in control.** Pause remembers the position. Resume looks for the programme near where it was. Re-sync searches from scratch (for example after an ad break or skipping ahead).
-4. **Playback.** Narration clips play on time to within about 10 ms. Playback can join in the middle of a line, keeps going with the screen locked, and pauses if the headphones disconnect.
+4. **Playback.** Narration clips play on time to within about 10 ms. Playback can join in the middle of a line, keeps going with the screen locked, and pauses if the headphones disconnect. Lines are handed over early enough to cover the headphones' own delay, and the viewer's timing adjustment is kept for each pair.
+5. **Full soundtrack (optional).** The sound is read in 2-second pieces and lined up a few seconds ahead. It moves only if it's more than 0.3 seconds out, or more than 0.06 seconds out for a whole second, so it doesn't jump about. If the TV's version runs at another speed, the pieces are resampled to keep up.
+6. **Headphone button.** Play/pause does Pause and Resume, and next track does Re-sync. iOS only sends these to an app that doesn't mix its sound with others, so if another app is already playing when listening starts, that app keeps the button.
 
 ## Design principles
 

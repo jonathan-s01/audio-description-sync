@@ -11,7 +11,7 @@ import Foundation
 // NarrationClip and narrationClips(...) are in Shared/Narration.swift.
 
 @MainActor
-final class NarrationPlayer {
+final class NarrationPlayer: SyncedPlayer {
     private let engine: AVAudioEngine
     private let node = AVAudioPlayerNode()
     private var files: [String: AVAudioFile] = [:]
@@ -51,7 +51,12 @@ final class NarrationPlayer {
 
     var clipCount: Int { clips.values.reduce(0) { $0 + $1.count } }
 
+    var nowPlaying: String? { current.map { "\($0.episode) \(String(format: "%.1f", $0.start))" } }
+
     func start() { if !node.isPlaying { node.play() } }
+
+    /// After the audio engine was stopped and started again (a call, or headphones coming or going).
+    func restart() { cut(); node.stop(); node.play() }
 
     /// Stop because the estimate moved or the programme was lost: remember the clip to pick it up again.
     private func cut() {
@@ -105,20 +110,27 @@ final class NarrationPlayer {
             if c.episode != ep || abs(refNow - expected) > 0.25 || refNow > c.end + 0.5 + max(0, rate - 1) * (c.end - c.start) { cut() } else { return }
         }
         guard confident else { return }
+        // How long before it should be heard a line has to be handed over: the way to the ears (Bluetooth
+        // can take a quarter of a second or more), and more if the viewer wants it earlier.
+        let session = AVAudioSession.sharedInstance()
+        let outDelay = session.outputLatency + session.ioBufferDuration
+        let need = max(0, outDelay - adjustment)
+        let ahead = max(0.4, need + 0.2) * rate
         // What to play: the clip that was cut off (from where we are now), else the next clip or
         // sentence starting within the coming 0.4 s (or begun less than 1 s ago), not played yet.
         let c: NarrationClip, from: Double
         if let cut = interrupted, cut.episode == ep, cut.end > refNow + 0.3, refNow > cut.start - 0.4 {
             c = cut; from = cut.start
-        } else if let e = entries[ep]?.first(where: { $0.clip.end > $0.point + 0.3 && $0.point - refNow < 0.4
+        } else if let e = entries[ep]?.first(where: { $0.clip.end > $0.point + 0.3 && $0.point - refNow < ahead
                     && refNow - $0.point < 1.0 && !played.contains("\(ep)@\($0.point)") }) {
             c = e.clip; from = e.point
         } else { return }
-        let session = AVAudioSession.sharedInstance()
-        let outDelay = session.outputLatency + session.ioBufferDuration
         let sr = file.processingFormat.sampleRate
         var startRef = from, lead = (from - refNow) / rate                // seconds until it should be heard
-        if lead < 0 { startRef = refNow; lead = 0 }               // joined late: start mid-clip, now
+        if lead < 0 {                                             // joined late: start mid-clip, as soon as it can be heard
+            startRef = refNow + need * rate; lead = need
+            guard startRef < c.end - 0.1 else { return }
+        }
         let hearAt = now + lead + adjustment
         let playAt = hearAt - outDelay
         let delayTicks = AVAudioTime.hostTime(forSeconds: max(0, playAt - Date().timeIntervalSince1970))

@@ -7,6 +7,7 @@ struct SettingsView: View {
     @Environment(AudioVault.self) private var vault
     @Environment(SyncController.self) private var syncController
     @AppStorage(Developer.key) private var developer = false
+    @AppStorage(PrepareMode.key) private var prepareMode = PrepareMode.phone
     @AppStorage("subs.auto") private var autoSubtitles = true
     @AppStorage("subs.remaining") private var subsRemaining = -1
     @AppStorage("subs.remainingAt") private var subsRemainingAt = 0.0
@@ -50,12 +51,26 @@ struct SettingsView: View {
 
                 Section {
                     Toggle("Play narration", isOn: $sync.playNarration)
-                    Stepper(value: $sync.adjustmentMs, in: -500...500, step: 20) {
-                        Text("Timing adjustment: \(timingText(sync.adjustmentMs))")
-                    }
-                    .accessibilityValue(timingText(sync.adjustmentMs))
+                    TimingAdjustment()
                 } header: { Text("Narration") } footer: {
-                    Text("If the narration sounds early or late against the TV, move it in 20 millisecond steps.")
+                    Text("If the narration sounds early or late against the TV, move it in 20 millisecond steps. The setting is kept for each pair of headphones.")
+                }
+
+                Section {
+                    Toggle("Use the headphone button", isOn: $sync.headphoneButtons)
+                } header: { Text("Headphones and glasses") } footer: {
+                    Text("On: play/pause on your headphones or glasses pauses and resumes the narration, and next track re-syncs. It doesn't pause the TV. If another app is playing when you start listening, the button stays with that app. Changes apply the next time you start listening.")
+                }
+
+                Section {
+                    Picker("After a download", selection: $prepareMode) {
+                        Text("Find the narration on this phone").tag(PrepareMode.phone)
+                        Text("Wait for my Mac to find it").tag(PrepareMode.mac)
+                        Text("Use the full soundtrack").tag(PrepareMode.soundtrack)
+                    }
+                    .pickerStyle(.inline)
+                } header: { Text("Preparing titles") } footer: {
+                    Text("Finding the narration uses the most battery. A Mac can do it instead, with tools/process_on_mac.py from the AD Sync project. The full soundtrack needs no narration finding: you hear the programme and the describer together.")
                 }
 
                 Section {
@@ -109,11 +124,24 @@ struct SettingsView: View {
             }
             .navigationTitle("Settings")
             .sheet(isPresented: $showLogin) { AudioVaultLoginView() }
-            .task { await vault.refreshSignedIn(); hasSubtitleKey = await OpenSubtitles.shared.hasKey }
+            .task { syncController.loadAdjustment(); await vault.refreshSignedIn(); hasSubtitleKey = await OpenSubtitles.shared.hasKey }
         }
     }
+}
 
-    private func timingText(_ ms: Int) -> String {
+/// Moves what's played earlier or later; kept for each pair of headphones. Used in Settings and on the Watch tab.
+struct TimingAdjustment: View {
+    @Environment(SyncController.self) private var controller
+
+    private func words(_ ms: Int) -> String {
         ms == 0 ? "none" : "\(abs(ms)) milliseconds \(ms > 0 ? "later" : "earlier")"
+    }
+
+    var body: some View {
+        @Bindable var sync = controller
+        Stepper(value: $sync.adjustmentMs, in: -500...500, step: 20) {
+            Text("Timing adjustment\(sync.outputName.map { " for \($0)" } ?? ""): \(words(sync.adjustmentMs))")
+        }
+        .accessibilityValue(words(sync.adjustmentMs))
     }
 }

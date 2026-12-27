@@ -10,7 +10,9 @@ The iPhone app is a working prototype. An Android version is planned.
 
 1. **Get the described audio.** In the app, you search for a show or film in [AudioVault](https://audiovault.net) and download a season. AudioVault is a library of described audio for blind and partially sighted people, and you need your own account.
 2. **Find the narration.** The app works out which parts of the AD track are the describer and which are the programme. To do that, it transcribes the track, compares it with the subtitles, and uses an on-device language model and a narrator voice model. Subtitles come from [OpenSubtitles](https://www.opensubtitles.com). It then isolates the describer's voice.
-3. **Sync with the TV.** When you start watching, the app matches what the microphone hears against audio fingerprints of the programme. Once it has found the place, it stays with the show. You stay in control: Pause, Resume and Re-sync are buttons, and Magic Tap pauses and resumes.
+3. **Sync with the TV.** When you start watching, the app matches what the microphone hears against audio fingerprints of the programme. Once it has found the place, it stays with the show. You stay in control: Pause, Resume and Re-sync are buttons, and Magic Tap pauses and resumes. Play/pause on headphones or smart glasses does too.
+
+If you'd rather hear the programme and the describer together, the Watch tab can play the full described soundtrack in time with the TV instead.
 
 Everything runs on the phone. More detail, written to be shared by both the iPhone and Android apps, is in [docs/how-it-works.md](docs/how-it-works.md).
 
@@ -34,9 +36,21 @@ You need a Mac with Xcode (the app targets iOS 27), XcodeGen and xcbeautify (`br
    TEAM = <your Apple development team ID>
    DEVICE = <your iPhone's UDID>
    ```
+   If signing says `com.andadapt.adlab` isn't available to your team, also add `BUNDLE_ID = <an ID of your own>`.
+
    To find the UDID, run `xcrun devicectl list devices`.
 2. Optional, for automatic subtitles: create an API consumer in your opensubtitles.com profile (under "API consumers"). Put its key in `apps/ios/LocalResources/opensubtitles_key.txt`, which git also ignores. Without a key the app still works, but you add subtitle files yourself and it's slower and less accurate.
 3. Build and install: `make -C apps/ios install`. To launch it from the Mac: `make -C apps/ios run`.
+
+## Finding the narration on a Mac
+
+This is the part of preparing a title that uses the most battery. To do it on a Mac with Apple Intelligence instead:
+
+1. In the app's Settings, set After a download to "Wait for my Mac to find it". Then add a title.
+2. On the Mac, with the phone unlocked and paired with Xcode: `python3 -I tools/process_on_mac.py run`
+3. Open AD Sync on the phone to finish.
+
+If the phone isn't paired with Xcode, copy `<episode>_pipeline.json` and `<episode>_voice.json` to the phone and choose Add results from a Mac in the title's Manage screen.
 
 ## Mac tools
 

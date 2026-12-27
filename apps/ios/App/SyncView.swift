@@ -20,9 +20,47 @@ final class SyncController {
     var playNarration = UserDefaults.standard.object(forKey: "sync.playNarration") as? Bool ?? true {
         didSet { UserDefaults.standard.set(playNarration, forKey: "sync.playNarration"); if !playNarration { player?.stop() } }
     }
+    /// Timing adjustment, kept for each pair of headphones (their Bluetooth delays differ). Headphones without
+    /// one of their own start from the last value set.
     var adjustmentMs = UserDefaults.standard.integer(forKey: "sync.adjustMs") {
-        didSet { UserDefaults.standard.set(adjustmentMs, forKey: "sync.adjustMs"); player?.adjustment = Double(adjustmentMs) / 1000 }
+        didSet {
+            player?.adjustment = Double(adjustmentMs) / 1000
+            guard !loadingAdjustment else { return }
+            UserDefaults.standard.set(adjustmentMs, forKey: "sync.adjustMs")
+            if let outputID { UserDefaults.standard.set(adjustmentMs, forKey: "sync.adjustMs.\(outputID)") }
+        }
     }
+    private(set) var outputName: String?
+    @ObservationIgnored private var outputID: String?
+    @ObservationIgnored private var loadingAdjustment = false
+
+    /// Use the connected headphones' own timing adjustment.
+    func loadAdjustment() {
+        let port = AVAudioSession.sharedInstance().currentRoute.outputs.first { Self.headphonePorts.contains($0.portType) }
+        outputID = port?.uid; outputName = port?.portName
+        guard let id = port?.uid, let ms = UserDefaults.standard.object(forKey: "sync.adjustMs.\(id)") as? Int else { return }
+        loadingAdjustment = true; adjustmentMs = ms; loadingAdjustment = false
+    }
+
+    /// Watch tab "Play": the whole described soundtrack instead of the describer's lines alone.
+    var fullSoundtrack = UserDefaults.standard.bool(forKey: "sync.fullSoundtrack") {
+        didSet {
+            guard fullSoundtrack != oldValue else { return }
+            UserDefaults.standard.set(fullSoundtrack, forKey: "sync.fullSoundtrack")
+            if phase == .listening { stop(quietly: true); Task { await start() } }
+        }
+    }
+    /// The title was prepared without finding its narration, so only the full soundtrack can be played.
+    private(set) var soundtrackOnly = false
+    private var playsSoundtrack: Bool { fullSoundtrack || soundtrackOnly }
+
+    /// Settings "Use the headphone button": play/pause on headphones or glasses (HeadphoneControls).
+    var headphoneButtons = UserDefaults.standard.object(forKey: "sync.headphoneButtons") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(headphoneButtons, forKey: "sync.headphoneButtons") }
+    }
+    @ObservationIgnored private let controls = HeadphoneControls()
+    @ObservationIgnored private var controlsActive = false
+    @ObservationIgnored private var isInterrupted = false
     /// Watch tab switch "Auto-detect adverts": on, the engine notices an advert break (busy sound that
     /// matches nothing), stops the narration and finds its place when the programme comes back.
     /// Off: the viewer pauses and re-syncs (the behaviour before 2026-12-06).
@@ -46,7 +84,7 @@ final class SyncController {
     private(set) var speedName = SpeedVariant.normal.name
     private var speedKey: String { "sync.speed.\(titleID)" }
     private var inAdvertBreak = false
-    private var player: NarrationPlayer?
+    private var player: (any SyncedPlayer)?
     private var anchor: (episode: String, ref: Double, wall: Double, confident: Bool, rate: Double)?
     private var plays: [SyncEvent] = []
     private var playTimer: Timer?
@@ -121,10 +159,11 @@ final class SyncController {
         return episodeFiles
     }
 
-    func use(id: String, name: String, files: [URL], narrationDirs: [URL], cacheKey: String, episodeNames: [String: String] = [:]) {
+    func use(id: String, name: String, files: [URL], narrationDirs: [URL], cacheKey: String, episodeNames: [String: String] = [:], soundtrackOnly: Bool = false) {
         self.episodeNames = episodeNames
-        guard id != titleID || files != episodeFiles else { return }
+        guard id != titleID || files != episodeFiles || soundtrackOnly != self.soundtrackOnly else { return }
         if phase == .listening { stop() }
+        self.soundtrackOnly = soundtrackOnly
         titleID = id; titleName = name; episodeFiles = files; self.narrationDirs = narrationDirs; show = cacheKey
         let saved = UserDefaults.standard.string(forKey: "sync.episode.\(id)")
         chosenEpisode = files.contains { $0.deletingPathExtension().lastPathComponent == saved } ? saved : nil
@@ -199,14 +238,20 @@ final class SyncController {
         // Prefer the bundled Mac results (make narration), then the phone's own pipeline runs.
         engine.narration = loadNarration(names: catalog.names, dirs: narrationDirs)
         narrationEpisodes = engine.narration.filter { !$0.isEmpty }.count
-        if player == nil {
+        if playsSoundtrack != (player is SoundtrackPlayer), let p = player { p.detach(); player = nil }
+        if player == nil, playsSoundtrack {
+            let p = SoundtrackPlayer(engine: audioEngine, episodeFiles: sessionFiles)
+            p.onPlay = { [weak self] clip, hearAt in self?.logPlay(clip, hearAt) }
+            player = p
+        } else if player == nil {
             // Played lines carry on past the last word's end (the engine's map uses the plain ends).
             let played = loadNarration(names: catalog.names, dirs: narrationDirs, tail: NARRATION_TAIL)
             var byEp: [String: [(start: Double, end: Double)]] = [:]
             for (i, n) in catalog.names.enumerated() { byEp[n] = played[i] }
             let files = await cleanNarration(byEp)
-            player = NarrationPlayer(engine: audioEngine, episodeFiles: files, narration: byEp)
-            player?.onPlay = { [weak self] clip, hearAt in self?.logPlay(clip, hearAt) }
+            let p = NarrationPlayer(engine: audioEngine, episodeFiles: files, narration: byEp)
+            p.onPlay = { [weak self] clip, hearAt in self?.logPlay(clip, hearAt) }
+            player = p
         }
         player?.adjustment = Double(adjustmentMs) / 1000
         clipCount = player?.clipCount ?? 0
@@ -216,27 +261,21 @@ final class SyncController {
             let session = AVAudioSession.sharedInstance()
             // Measurement mode turns off voice processing (noise suppression, gain control).
             // A2DP keeps AirPods in high-quality playback; the mic stays the phone's own.
-            try session.setCategory(.playAndRecord, mode: .measurement, options: [.mixWithOthers, .allowBluetoothA2DP, .defaultToSpeaker])
+            // The headphone button only reaches an app whose sound doesn't mix. If another app is playing (say,
+            // sending the film to the TV from this phone), mix with it and leave the button to that app.
+            controlsActive = headphoneButtons && !session.secondaryAudioShouldBeSilencedHint
+            let options: AVAudioSession.CategoryOptions = [.allowBluetoothA2DP, .defaultToSpeaker]
+            try session.setCategory(.playAndRecord, mode: .measurement, options: controlsActive ? options : options.union(.mixWithOthers))
             try session.setActive(true)
-            if let mic = session.availableInputs?.first(where: { $0.portType == .builtInMic }) { try? session.setPreferredInput(mic) }
-            if audioEngine.isRunning { audioEngine.stop() }
-            let input = audioEngine.inputNode
-            input.removeTap(onBus: 0)
-            // Tap in the input's own format; the converter is made from the first buffer's format
-            // (and remade if it changes, e.g. when the route changes).
-            converter = nil
-            let fmt = input.outputFormat(forBus: 0)
-            tapFormat = "\(fmt)"
-            input.installTap(onBus: 0, bufferSize: 4096, format: nil) { [weak self] buf, when in
-                self?.process(buf, when)
-            }
-            try audioEngine.start()
+            try startEngine()
         } catch {
             lastError = "\(error)"
             fail("The microphone couldn't start."); saveDiag(); return
         }
         watchAudioSession()
+        isInterrupted = false
         headphonesGone = !Self.headphonesConnected()
+        loadAdjustment()
         micBuffers = 0; samplesFed = 0; convertErrors = 0; startedAt = Date(); warnedNoSound = false; lastWallAtEnd = nil
         archiveLastSession()
         try? FileManager.default.removeItem(at: micURL)
@@ -259,14 +298,54 @@ final class SyncController {
         phase = .listening
         status = "Listening for the programme…"
         announce(status)
+        if controlsActive {
+            controls.enable(play: { [weak self] in if self?.isPaused == true { self?.togglePause() } },
+                            pause: { [weak self] in if self?.isPaused == false { self?.togglePause() } },
+                            toggle: { [weak self] in self?.togglePause() },
+                            next: { [weak self] in self?.resync() })
+            controls.show(title: nowShowing, playing: true)
+        }
         saveTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.saveLog() }
+        }
+    }
+
+    /// Start (or start again) the audio engine with the phone's own mic.
+    private func startEngine() throws {
+        let session = AVAudioSession.sharedInstance()
+        if session.currentRoute.inputs.first?.portType != .builtInMic,
+           let mic = session.availableInputs?.first(where: { $0.portType == .builtInMic }) { try? session.setPreferredInput(mic) }
+        if audioEngine.isRunning { audioEngine.stop() }
+        let input = audioEngine.inputNode
+        input.removeTap(onBus: 0)
+        // Tap in the input's own format; the converter is made from the first buffer's format
+        // (and remade if it changes, e.g. when the route changes).
+        converter = nil
+        let fmt = input.outputFormat(forBus: 0)
+        tapFormat = "\(fmt)"
+        input.installTap(onBus: 0, bufferSize: 4096, format: nil) { [weak self] buf, when in
+            self?.process(buf, when)
+        }
+        try audioEngine.start()
+    }
+
+    /// iOS stops the audio engine when the sound hardware changes, for example when Bluetooth headphones or
+    /// glasses connect or go. Start it again, or nothing more would be heard from the mic.
+    private func engineChanged() {
+        guard phase == .listening, !isInterrupted, !audioEngine.isRunning else { return }
+        do {
+            try startEngine()
+            player?.restart()
+        } catch {
+            lastError = "\(error)"; stop(quietly: true)
+            fail("Listening stopped when the headphones changed. Tap Start listening.")
         }
     }
 
     /// Pause button (and VoiceOver's Magic Tap): stop the narration and stop following until Resume.
     func togglePause() {
         guard phase == .listening, let engine else { return }
+        if isInterrupted { interrupted(began: false); return }
         if isPaused {
             isPaused = false
             work.async { engine.resync(nearLast: true) }
@@ -278,13 +357,17 @@ final class SyncController {
             status = "Paused. Press Resume when the programme plays again."
         }
         announce(status)
+        if controlsActive { controls.show(title: nowShowing, playing: !isPaused) }
     }
 
     /// Re-sync button: forget the position and find the programme from scratch (after an ad break,
     /// a skip, or a different episode).
     func resync() {
         guard phase == .listening, let engine else { return }
+        if isInterrupted { interrupted(began: false) }
+        guard phase == .listening else { return }
         isPaused = false
+        if controlsActive { controls.show(title: nowShowing, playing: true) }
         work.async { engine.resync(nearLast: false) }
         anchor = nil; player?.stop(); lastAnnounced = nil
         status = "Finding the programme…"
@@ -305,6 +388,9 @@ final class SyncController {
                 let reason = (n.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt).flatMap(AVAudioSession.RouteChangeReason.init)
                 Task { @MainActor in self?.routeChanged(reason) }
             },
+            nc.addObserver(forName: .AVAudioEngineConfigurationChange, object: audioEngine, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.engineChanged() }
+            },
         ]
     }
 
@@ -313,18 +399,20 @@ final class SyncController {
     private func interrupted(began: Bool) {
         guard phase == .listening else { return }
         if began {
+            isInterrupted = true
             player?.stop()
-            status = "Interrupted. Narration will carry on afterwards."
+            status = "Interrupted. Narration will carry on afterwards. If it doesn't, press \(isPaused ? "Resume" : "Pause")."
             return
         }
         do {
             try AVAudioSession.sharedInstance().setActive(true)
-            if !audioEngine.isRunning { try audioEngine.start() }
-            player?.start()
-            status = "Back. Finding the programme…"
+            if !audioEngine.isRunning { try startEngine() }
+            isInterrupted = false
+            player?.restart()
+            status = isPaused ? "Paused. Press Resume when the programme plays again." : "Back. Finding the programme…"
             announce(status)
         } catch {
-            lastError = "\(error)"; saveDiag()
+            lastError = "\(error)"; stop(quietly: true)
             fail("Listening stopped after an interruption. Tap Start listening.")
         }
     }
@@ -332,6 +420,8 @@ final class SyncController {
     private func routeChanged(_ reason: AVAudioSession.RouteChangeReason?) {
         guard phase == .listening, reason == .oldDeviceUnavailable || reason == .newDeviceAvailable else { return }
         let gone = !Self.headphonesConnected()
+        loadAdjustment()
+        if !gone { player?.stop() }      // another pair has another delay: line the sound up again
         guard gone != headphonesGone else { return }
         headphonesGone = gone
         if gone { player?.stop() }
@@ -341,14 +431,14 @@ final class SyncController {
 
     /// Wired, Bluetooth or AirPlay headphones (not the phone's loudspeaker or receiver).
     static func headphonesConnected() -> Bool {
-        AVAudioSession.sharedInstance().currentRoute.outputs.contains {
-            [.headphones, .bluetoothA2DP, .bluetoothLE, .bluetoothHFP, .usbAudio, .airPlay, .carAudio].contains($0.portType)
-        }
+        AVAudioSession.sharedInstance().currentRoute.outputs.contains { headphonePorts.contains($0.portType) }
     }
+    private static let headphonePorts: Set<AVAudioSession.Port> = [.headphones, .bluetoothA2DP, .bluetoothLE, .bluetoothHFP, .usbAudio, .airPlay, .carAudio]
 
     /// `quietly`: when switching episode, so VoiceOver doesn't say "Stopped." before listening again.
     func stop(quietly: Bool = false) {
         observers.forEach(NotificationCenter.default.removeObserver); observers = []
+        controls.disable(); controlsActive = false; isInterrupted = false
         micFile = nil      // closes the recording
         isPaused = false
         playTimer?.invalidate(); playTimer = nil
@@ -438,7 +528,7 @@ final class SyncController {
         }
         if let pos = engine.position {
             episode = pos.episode; position = pos.time
-            status = (confident ? "Following" : "Checking") + " episode \(Int(pos.episode.dropFirst()) ?? 0) at \(spoken(pos.time))."
+            status = (confident ? "Following" : "Checking") + " \(pos.episode == "FILM" ? "the film" : "episode \(Int(pos.episode.dropFirst()) ?? 0)") at \(spoken(pos.time))."
         } else if inAdvertBreak {
             return              // keep "Advert break." until the programme is back
         } else {
@@ -471,7 +561,7 @@ final class SyncController {
         } else {
             player.stop()
         }
-        playing = player.current.map { "\($0.episode) \(String(format: "%.1f", $0.start))" }
+        playing = player.nowPlaying
     }
 
     private func logPlay(_ clip: NarrationClip, _ hearAt: Double) {

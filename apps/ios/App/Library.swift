@@ -11,6 +11,15 @@ import Foundation
 import Observation
 import UIKit
 
+/// Settings > After a download: how a title is got ready.
+enum PrepareMode: String {
+    case phone          // find the narration on this phone
+    case mac            // wait for a Mac to find it (tools/process_on_mac.py)
+    case soundtrack     // don't find it: play the full described soundtrack
+    static let key = "prepare.mode"
+    static var current: PrepareMode { UserDefaults.standard.string(forKey: key).flatMap(PrepareMode.init) ?? .phone }
+}
+
 struct LibraryTitle: Identifiable, Codable, Hashable {
     enum Stage: String, Codable { case downloading, unzipping, needsProcessing, processing, ready, failed }
     let id: String               // AudioVault id
@@ -24,6 +33,8 @@ struct LibraryTitle: Identifiable, Codable, Hashable {
     /// step finished since. After two, it waits for the person, so a step that always stops the app
     /// can't keep restarting it.
     var resumes: Int? = nil
+    /// Prepared for playing the full described soundtrack: fingerprints only, no narration found.
+    var soundtrackOnly: Bool? = nil
 }
 
 /// How far one episode has got. The steps, in the order processing does them.
@@ -38,7 +49,8 @@ struct EpisodeStatus: Identifiable {
     /// was found with these subtitles; nil if there are none or they've changed since.
     var subtitleMatch: Double?
     var subtitleSource: SubtitleSource?
-    var ready: Bool { narration && voice && fingerprints && cleaned }
+    var soundtrackOnly = false   // the title plays the full soundtrack, which needs only the fingerprints
+    var ready: Bool { fingerprints && (soundtrackOnly || narration && voice && cleaned) }
     var subtitleFit: SubtitleFit? { subtitleMatch.map(SubtitleFit.init) }
 }
 
@@ -82,17 +94,27 @@ final class Library {
         let stopped = titles.filter { $0.stage == .needsProcessing && ($0.resumes ?? 0) > 0 }.map(\.id)
         Task {
             for id in stopped {
-                if let t = titles.first(where: { $0.id == id }) { await process(t) }
+                if let t = titles.first(where: { $0.id == id }) {
+                    if t.soundtrackOnly == true { await prepareSoundtrack(t) } else { await process(t) }
+                }
             }
             // Titles decided with older rules follow the current ones; nothing is rewritten when no
             // decision changes.
             await applyNarrationRules()
             for t in titles where t.stage == .ready {
-                let files = audioFiles(t), dirs = narrationDirs(t), key = cacheKey(t)
+                let files = audioFiles(t), dirs = narrationDirs(t), key = cacheKey(t), soundtrackOnly = t.soundtrackOnly == true
                 let prepared = await Task.detached(priority: .utility) {
-                    WatchPrep.isPrepared(files: files, narrationDirs: dirs, key: key)
+                    soundtrackOnly ? FingerprintCatalog.isSaved(files: files, dir: WatchPrep.fingerprintDir(key))
+                                   : WatchPrep.isPrepared(files: files, narrationDirs: dirs, key: key)
                 }.value
-                if !prepared { await prepareForWatching(t, quietly: true) }
+                if !prepared {
+                    if soundtrackOnly { await prepareSoundtrack(t, quietly: true) } else { await prepareForWatching(t, quietly: true) }
+                }
+            }
+            // Pick up narration found on a Mac while the app is open.
+            while true {
+                await collectMacResults()
+                try? await Task.sleep(for: .seconds(5))
             }
         }
         // South Park S28 used to be built into the app; drop its old caches (it's downloaded now).
@@ -246,7 +268,15 @@ final class Library {
             // Carry straight on: subtitles, then finding the narration.
             if let t2 = titles.first(where: { $0.id == t.id }) {
                 if UserDefaults.standard.object(forKey: "subs.auto") as? Bool ?? true { await fetchSubtitles(t2) }
-                if let t3 = titles.first(where: { $0.id == t.id }) { await process(t3) }
+                if let t3 = titles.first(where: { $0.id == t.id }) {
+                    switch PrepareMode.current {
+                    case .phone: await process(t3)
+                    case .soundtrack: await prepareSoundtrack(t3)
+                    case .mac:
+                        update(t.id) { $0.message = "Waiting for your Mac to find the narration." }
+                        AccessibilityNotification.Announcement("\(t.name) is downloaded and waiting for your Mac.").post()
+                    }
+                }
             }
         case .success:
             update(t.id) { $0.stage = .failed; $0.message = "The download had no audio files in it." }
@@ -441,7 +471,7 @@ final class Library {
     /// Fingerprints and cleaned narration are up to date (titles processed before these were part
     /// of preparing need them added).
     func isWatchPrepared(_ t: LibraryTitle) -> Bool {
-        t.stage == .ready && WatchPrep.isPrepared(files: audioFiles(t), narrationDirs: narrationDirs(t), key: cacheKey(t))
+        t.stage == .ready && t.soundtrackOnly != true && WatchPrep.isPrepared(files: audioFiles(t), narrationDirs: narrationDirs(t), key: cacheKey(t))
     }
 
     /// When the decision rules change in a new version: decide each ready title's lines again from its
@@ -496,13 +526,92 @@ final class Library {
         }
     }
 
+    // MARK: The full soundtrack, without finding the narration
+
+    /// Get a title ready to play its full described soundtrack: only the fingerprints are needed.
+    func prepareSoundtrack(_ t: LibraryTitle, quietly: Bool = false) async {
+        guard processingID == nil else { return }
+        processingID = t.id
+        UIApplication.shared.isIdleTimerDisabled = true
+        defer { processingID = nil; currentEpisode = nil; UIApplication.shared.isIdleTimerDisabled = false }
+        let id = t.id, files = audioFiles(t), dir = WatchPrep.fingerprintDir(cacheKey(t))
+        update(id) { $0.soundtrackOnly = true; $0.stage = .processing; $0.message = "Preparing the fingerprints for following the programme." }
+        do {
+            try await FingerprintCatalog.buildMissing(files: files, dir: dir, allEpisodes: true) { done, total in
+                await self.update(id) { $0.resumes = nil; $0.message = "Preparing the fingerprints for following the programme, \(min(done + 1, total)) of \(total)." }
+            }
+            update(id) { $0.stage = .ready; $0.resumes = nil; $0.message = "Ready to watch with the full soundtrack." }
+            if !quietly { AccessibilityNotification.Announcement("\(t.name) is ready to watch with the full soundtrack.").post() }
+        } catch {
+            update(id) { $0.stage = .failed; $0.resumes = nil; $0.message = "Couldn't prepare the full soundtrack: \(error.localizedDescription)" }
+        }
+    }
+
+    // MARK: Narration found on a Mac
+
+    /// Written last by tools/process_on_mac.py, so results are only used once they've all arrived.
+    static let macMarker = "from_mac.json"
+
+    /// Use results a Mac has put in a title's results folder.
+    private func collectMacResults() async {
+        for t in titles where processingID == nil && !t.episodes.isEmpty && [.needsProcessing, .failed, .ready].contains(t.stage) {
+            let marker = folder(t).appendingPathComponent("results/\(Self.macMarker)")
+            guard FileManager.default.fileExists(atPath: marker.path) else { continue }
+            try? FileManager.default.removeItem(at: marker)
+            await useMacResults(t)
+        }
+    }
+
+    /// Add result files chosen in Files (<episode>_pipeline.json and <episode>_voice.json). Returns what happened, in words.
+    func importResults(_ urls: [URL], for t: LibraryTitle) -> String {
+        guard processingID == nil else { return "Another title is being prepared. Try again when it's done." }
+        var found: [String: Data] = [:]
+        for u in urls {
+            let ok = u.startAccessingSecurityScopedResource()
+            defer { if ok { u.stopAccessingSecurityScopedResource() } }
+            if let d = try? Data(contentsOf: u), Self.isResults(d) { found[u.lastPathComponent] = d }
+        }
+        let wanted = t.episodes.flatMap { ["\($0)_pipeline.json", "\($0)_voice.json"] }
+        let missing = wanted.filter { found[$0] == nil }
+        guard missing.isEmpty else { return "Nothing was added. These files are missing or aren't results: \(missing.joined(separator: ", "))." }
+        let results = folder(t).appendingPathComponent("results")
+        do {
+            try FileManager.default.createDirectory(at: results, withIntermediateDirectories: true)
+            for name in wanted { try found[name]!.write(to: results.appendingPathComponent(name), options: .atomic) }
+        } catch { return "The results couldn't be saved. \(error.localizedDescription)" }
+        Task { await useMacResults(t) }
+        return "Added the results for \(t.episodes.count == 1 ? "1 file" : "\(t.episodes.count) episodes"). Getting it ready to watch."
+    }
+
+    private nonisolated static func isResults(_ d: Data) -> Bool {
+        guard let rows = (try? JSONSerialization.jsonObject(with: d)) as? [[String: Any]], !rows.isEmpty else { return false }
+        return rows.allSatisfy { $0["start"] is Double && $0["end"] is Double && $0["narration"] is Bool }
+    }
+
+    /// The results are in place: date them as made now, in the order this phone would have made them, so
+    /// processing finds nothing left to do but the fingerprints and cleaning up the narration.
+    private func useMacResults(_ t: LibraryTitle) async {
+        let results = folder(t).appendingPathComponent("results")
+        let urls = ["_pipeline.json", "_voice.json"].map { kind in t.episodes.map { results.appendingPathComponent($0 + kind) } }
+        guard urls.joined().allSatisfy({ (try? Data(contentsOf: $0)).map(Self.isResults) ?? false }) else {
+            // A title that's already ready stays usable.
+            if t.stage != .ready { update(t.id) { $0.message = "The results from your Mac are incomplete. Run the Mac tool again." } }
+            return
+        }
+        let now = Date()
+        for (n, group) in urls.enumerated() {
+            for u in group { try? FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(Double(n) - 1)], ofItemAtPath: u.path) }
+        }
+        if let current = titles.first(where: { $0.id == t.id }) { await process(current) }
+    }
+
     private(set) var processingID: String?
     /// The episode being worked on now (nil between episodes, or in a step for the whole title).
     private(set) var currentEpisode: String?
 
     /// How far each episode has got, from the files on disk. Reads every episode's results, so call
     /// it off the main thread.
-    nonisolated static func episodeStatuses(audio: [URL], folder: URL, cacheKey: String) -> [EpisodeStatus] {
+    nonisolated static func episodeStatuses(audio: [URL], folder: URL, cacheKey: String, soundtrackOnly: Bool = false) -> [EpisodeStatus] {
         let results = folder.appendingPathComponent("results"), subs = folder.appendingPathComponent("subs")
         let name = { (f: URL) in f.deletingPathExtension().lastPathComponent }
         let pipelines = audio.map { results.appendingPathComponent("\(name($0))_pipeline.json") }
@@ -511,6 +620,7 @@ final class Library {
         return audio.enumerated().map { i, f in
             let ep = name(f), srt = subs.appendingPathComponent("\(ep).srt")
             var s = EpisodeStatus(id: ep)
+            s.soundtrackOnly = soundtrackOnly
             s.subtitles = FileManager.default.fileExists(atPath: srt.path)
             s.narration = upToDate(pipelines[i], inputs: [f, srt])
             s.voice = s.narration && upToDate(results.appendingPathComponent("\(ep)_voice.json"), inputs: pipelines)
@@ -542,11 +652,6 @@ final class Library {
     /// `fresh`: do every step again (Find the narration again).
     func process(_ t: LibraryTitle, fresh: Bool = false) async {
         guard processingID == nil else { return }
-        let status = languageModelStatus()
-        guard status == "available" else {
-            update(t.id) { $0.stage = .failed; $0.message = "Apple Intelligence is needed to find the narration, and it's \(status)."; $0.resumes = nil }
-            return
-        }
         processingID = t.id
         UIApplication.shared.isIdleTimerDisabled = true      // keep the phone awake while processing
         defer { processingID = nil; currentEpisode = nil; UIApplication.shared.isIdleTimerDisabled = false }
@@ -576,6 +681,13 @@ final class Library {
             }
         }
         let todo = files.indices.filter { inputs[$0] == nil }
+        // Results from a Mac (or an earlier run) need no language model.
+        let status = languageModelStatus()
+        guard todo.isEmpty || status == "available" else {
+            update(id) { $0.stage = .failed; $0.message = "Apple Intelligence is needed to find the narration, and it's \(status). You can still use the full soundtrack, or find the narration on a Mac."; $0.resumes = nil }
+            return
+        }
+        update(id) { $0.soundtrackOnly = nil }
         // The voice step learns the describer across the whole title, so it's redone if any
         // episode's results are newer than its own. Its first part, voice isolation, needs only the
         // audio, so it starts now and runs alongside finding the narration.
@@ -611,9 +723,9 @@ final class Library {
                 for e in v.episodes {
                     try JSONSerialization.data(withJSONObject: e.phrases, options: [.prettyPrinted]).write(to: results.appendingPathComponent("\(e.name)_voice.json"), options: .atomic)
                 }
-                _ = Self.redecide(files: files, results: results, subs: folder(t).appendingPathComponent("subs"))
                 stepDone()
             }
+            _ = Self.redecide(files: files, results: results, subs: subs)
             // Ready the Sync tab: fingerprints and voice-isolated narration (each episode saved as it's done).
             // Its first message comes before any work; each later one means an episode was saved.
             update(id) { $0.stage = .processing }

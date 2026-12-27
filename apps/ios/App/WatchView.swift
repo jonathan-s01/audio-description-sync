@@ -13,7 +13,7 @@ extension SyncController {
     func watch(_ t: LibraryTitle, episode: String?, library: Library, nav: AppNavigation) {
         library.selectedID = t.id
         use(id: t.id, name: t.name, files: library.audioFiles(t), narrationDirs: library.narrationDirs(t),
-            cacheKey: library.cacheKey(t), episodeNames: library.episodeNames(t))
+            cacheKey: library.cacheKey(t), episodeNames: library.episodeNames(t), soundtrackOnly: t.soundtrackOnly == true)
         if chosenEpisode != episode { chosenEpisode = episode }
         nav.tab = .watch
         if !isBusy { Task { await start() } }
@@ -54,7 +54,7 @@ struct WatchView: View {
     private func useSelected() {
         guard !controller.isBusy, let t = library.selected else { return }
         controller.use(id: t.id, name: t.name, files: library.audioFiles(t), narrationDirs: library.narrationDirs(t),
-                       cacheKey: library.cacheKey(t), episodeNames: library.episodeNames(t))
+                       cacheKey: library.cacheKey(t), episodeNames: library.episodeNames(t), soundtrackOnly: t.soundtrackOnly == true)
     }
 
     var body: some View {
@@ -117,6 +117,23 @@ struct WatchView: View {
                         }
                     } footer: {
                         Text("Wear headphones and keep the phone where it can hear the TV. Pause here when you pause the TV, and Re-sync after an ad break or a skip. When the next episode starts, choose it here.")
+                    }
+                    Section {
+                        if sync.soundtrackOnly {
+                            LabeledContent("Play", value: "Full soundtrack")
+                        } else {
+                            Picker("Play", selection: $sync.fullSoundtrack) {
+                                Text("Description only").tag(false)
+                                Text("Full soundtrack").tag(true)
+                            }
+                        }
+                        TimingAdjustment()
+                    } footer: {
+                        Text(sync.soundtrackOnly
+                             ? "This title was prepared for the full soundtrack only. To hear the description on its own, choose Find the narration in the title's Manage screen."
+                             : sync.fullSoundtrack
+                             ? "Full soundtrack: you hear the programme's sound and the describer together, in time with the TV. The phone still needs to hear the TV."
+                             : "Description only: you hear just the describer, over the TV's own sound.")
                     }
                     if developer {
                         Section("Details") {

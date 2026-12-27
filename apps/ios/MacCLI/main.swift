@@ -11,6 +11,7 @@
 //            phone's sync engine as if it came from the mic; wall time starts at 0.
 //            Reruns only the voice stage on existing <pipeline dir>/<ep>_pipeline.json files.
 
+import AVFoundation
 import Foundation
 
 func now() -> Double { Date().timeIntervalSince1970 }
@@ -64,14 +65,22 @@ case "season":
     var inputs: [VoiceEpisodeInput] = []
     var timing: [[String: Any]] = []
     let t0 = now()
-    let audios = eps.map { media.appendingPathComponent("ad/\($0).mp3") }
+    // Any audio file the app can use, not only MP3.
+    let inAD = try FileManager.default.contentsOfDirectory(at: media.appendingPathComponent("ad"), includingPropertiesForKeys: nil)
+        .filter { audioExtensions.contains($0.pathExtension.lowercased()) }
+    let audios = eps.map { ep in inAD.first { $0.deletingPathExtension().lastPathComponent == ep } ?? media.appendingPathComponent("ad/\(ep).mp3") }
     let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("adlab-voice-\(ProcessInfo.processInfo.processIdentifier)")
     // As the app does: voice isolation alongside stage 1, and each episode transcribed while the one
     // before is labelled, only with SIDE_BY_SIDE=1 (the phone's language model refuses requests then).
     let sequential = ProcessInfo.processInfo.environment["SIDE_BY_SIDE"] != "1"
     transcribeAhead = !sequential
     let isolation = sequential ? nil : VoiceIsolationJob(audio: audios, tmp: tmp)
-    let srts = try eps.map { try String(contentsOf: media.appendingPathComponent("subs/\($0).srt"), encoding: .utf8) }
+    // As in the app, an episode may have no subtitles.
+    let srts = eps.map { ep in
+        let srt = try? String(contentsOf: media.appendingPathComponent("subs/\(ep).srt"), encoding: .utf8)
+        if srt == nil { print("\(ep): no subtitles, so this is slower and less accurate") }
+        return srt ?? ""
+    }
     func record(_ n: Int, _ r: EpisodePipelineResult) throws {
         let ep = eps[n]
         try JSONSerialization.data(withJSONObject: r.phrases, options: [.prettyPrinted]).write(to: outDir.appendingPathComponent("\(ep)_pipeline.json"))
@@ -216,6 +225,40 @@ case "isolate":
         try isolateNarration(source: f, clips: clips, to: outDir.appendingPathComponent("\(ep).caf"))
         print(String(format: "%@: %d clips isolated in %.1f s", ep, clips.count, now() - t0))
     }
+case "soundtrack":
+    // adlab soundtrack <audio> [start s] [seconds] [rate]: read the soundtrack in pieces as the app's full
+    // soundtrack mode does, and compare with the same stretch read in one go. Prints the largest difference
+    // and the time taken per piece.
+    let url = URL(fileURLWithPath: args[2])
+    let start = args.count > 3 ? Double(args[3])! : 60, seconds = args.count > 4 ? Double(args[4])! : 20, rate = args.count > 5 ? Double(args[5])! : 1
+    let r = try SoundtrackReader(url), sr = r.sampleRate
+    var pieces: [Float] = [], frame = start * sr, slowest = 0.0
+    while Double(pieces.count) < seconds * sr {
+        let t = now()
+        guard let b = r.piece(at: frame, count: Int(2 * sr), rate: rate) else { break }
+        slowest = max(slowest, now() - t)
+        pieces += UnsafeBufferPointer(start: b.floatChannelData![0], count: Int(b.frameLength))
+        frame += Double(b.frameLength) * rate
+    }
+    // The reference: decoded from the very start without seeking, as the fingerprints are.
+    let f = try AVAudioFile(forReading: url)
+    let last = min(Int(f.length), Int((start + seconds * rate) * sr) + 8)
+    var whole: [Float] = []
+    while whole.count < last, let b = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: 1 << 16) {
+        try f.read(into: b)
+        if b.frameLength == 0 { break }
+        whole += UnsafeBufferPointer(start: b.floatChannelData![0], count: Int(b.frameLength))
+    }
+    var worst: Float = 0, loudest: Float = 0
+    for (n, v) in pieces.enumerated() {
+        let p = start * sr + Double(n) * rate, i = Int(p), t = Float(p - Double(i))
+        guard i > 0, i + 2 < whole.count else { break }
+        let a = whole[i - 1], b = whole[i], d = whole[i + 1], e = whole[i + 2]
+        let want = b + 0.5 * t * (d - a + t * (2 * a - 5 * b + 4 * d - e + t * (3 * (b - d) + e - a)))
+        worst = max(worst, abs(v - want)); loudest = max(loudest, abs(want))
+    }
+    print(String(format: "%.1f s in pieces at rate %.4f: largest difference %.5f (loudest sample %.3f), slowest piece %.1f ms",
+                 Double(pieces.count) / sr, rate, worst, loudest, slowest * 1000))
 default:
     print("usage: adlab transcribe <audio> <out.json> | classify <transcript.json> <out.json> [batch] | fingerprint <files...> | season <media/show> <out dir> [episodes]")
 }
