@@ -70,6 +70,26 @@ public final class DeviceTest extends Instrumentation {
             check("length", Math.abs(e.duration() - length) < 0.02, e.duration() + " s, progress ended at " + last[0]);
             check("fingerprints", e.hashCount() > 1000, e.hashCount() + "");
 
+            // Full quality: right rate, and the same sound as the original at places far apart, in any order.
+            try (Sound full = Titles.sound(getTargetContext(), name, e)) {
+                check("full quality kept", full.rate() == rate && full.channels() == 2, full.rate() + " Hz, " + full.channels() + " channels");
+                for (int at : new int[] {70, 5, 40, 41, 0, 88}) {
+                    long from = (long) at * rate;
+                    int n = rate / 2, best = 0;
+                    full.need(from - 200, from + n + 200);
+                    double most = -1;
+                    for (int lag = -200; lag <= 200; lag++) {
+                        double dot = 0, a = 1e-9, b = 1e-9;
+                        for (int i = 0; i < n; i++) {
+                            double u = x[(int) from + i], v = full.at(from + i + lag, 1);
+                            dot += u * v; a += u * u; b += v * v;
+                        }
+                        if (dot / Math.sqrt(a * b) > most) { most = dot / Math.sqrt(a * b); best = lag; }
+                    }
+                    check("full quality at " + at + " s", Math.abs(best) <= rate / 1000 && most > 0.9, "out by " + best + " samples, match " + most);
+                }
+            }
+
             // The TV: the same sound from 40 s in, quieter and with noise.
             SyncEngine engine = new SyncEngine(new FingerprintCatalog(Collections.singletonList(e)));
             engine.setSettleSeconds(SyncEngine.SETTLE_S);
@@ -89,7 +109,7 @@ public final class DeviceTest extends Instrumentation {
             check("fast enough", took < 12, took + " s for 25 s of sound");
 
             // Playing in time, from a made-up TV. Then the TV skips.
-            SoundtrackPlayer player = new SoundtrackPlayer(e);
+            SoundtrackPlayer player = new SoundtrackPlayer(Titles.sound(getTargetContext(), name, e));
             double t0 = SoundtrackPlayer.now();
             player.follow(10, t0, 1, true);
             player.start();
@@ -103,6 +123,13 @@ public final class DeviceTest extends Instrumentation {
             check("in time at another speed", Math.abs(player.lastOff) <= Timing.DRIFT, "out by " + player.lastOff + " s, started " + player.starts + " times");
             player.finish();
             player.join(2000);
+            SoundtrackPlayer plain = new SoundtrackPlayer(Sound.plain(e));
+            plain.follow(10, SoundtrackPlayer.now(), 1, true);
+            plain.start();
+            Thread.sleep(5000);
+            check("plain sound in time", Math.abs(plain.lastOff) <= Timing.DRIFT, "out by " + plain.lastOff + " s");
+            plain.finish();
+            plain.join(2000);
             check("stops", !player.isAlive(), "");
         } catch (Throwable t) {
             check("no errors", false, android.util.Log.getStackTraceString(t));

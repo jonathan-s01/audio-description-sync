@@ -5,15 +5,11 @@ import android.media.AudioFormat;
 import android.media.AudioTimestamp;
 import android.media.AudioTrack;
 
-import com.andadapt.adsync.engine.EpisodeFingerprints;
-
 /**
  * Plays the soundtrack in time with the TV, on its own thread. Android says which sample is being heard
  * and when, so the difference from the TV is measured, headphones' delay included, not guessed.
  */
 final class SoundtrackPlayer extends Thread {
-    private static final int SR = Resampler.OUT, PIECE = SR / 50;
-
     /** Where the TV is: soundtrack time ref at clock time wall (seconds, System.nanoTime), moving at rate. */
     private static final class Place {
         final double ref, wall, rate;
@@ -23,7 +19,8 @@ final class SoundtrackPlayer extends Thread {
         }
     }
 
-    private final EpisodeFingerprints sound;
+    private final Sound sound;
+    private final int sr, channels, piece;
     private volatile Place place;
     private volatile double adjustment;      // seconds; more than 0 plays later
     private volatile boolean running = true, muted;
@@ -36,7 +33,14 @@ final class SoundtrackPlayer extends Thread {
     private long written, startedAt;
     private final Timing timing = new Timing();
 
-    SoundtrackPlayer(EpisodeFingerprints sound) { super("Soundtrack"); this.sound = sound; }
+    /** Closes the sound when it's finished. */
+    SoundtrackPlayer(Sound sound) {
+        super("Soundtrack");
+        this.sound = sound;
+        sr = sound.rate();
+        channels = sound.channels();
+        piece = sr / 50;
+    }
 
     static double now() { return System.nanoTime() / 1e9; }
 
@@ -63,19 +67,21 @@ final class SoundtrackPlayer extends Thread {
             // finish() was called.
         } finally {
             end();
+            sound.close();
         }
     }
 
     private double tvAt(Place p, double t) { return p.ref + (t - adjustment - p.wall) * p.rate; }
 
     private void begin(Place p) {
-        int least = AudioTrack.getMinBufferSize(SR, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_FLOAT);
+        int mask = channels == 1 ? AudioFormat.CHANNEL_OUT_MONO : AudioFormat.CHANNEL_OUT_STEREO;
+        int least = AudioTrack.getMinBufferSize(sr, mask, AudioFormat.ENCODING_PCM_FLOAT);
         track = new AudioTrack.Builder()
                 .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
                         .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE).build())
-                .setAudioFormat(new AudioFormat.Builder().setSampleRate(SR).setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
-                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
-                .setBufferSizeInBytes(Math.max(least, SR / 4 * 4)).build();
+                .setAudioFormat(new AudioFormat.Builder().setSampleRate(sr).setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
+                        .setChannelMask(mask).build())
+                .setBufferSizeInBytes(Math.max(least, sr / 4 * 4 * channels)).build();
         rate = p.rate;
         written = 0;
         timing.reset();
@@ -86,19 +92,21 @@ final class SoundtrackPlayer extends Thread {
     }
 
     private void write() {
-        float[] x = new float[PIECE];
-        for (int i = 0; i < PIECE; i++) {
-            double at = startRef * SR + (written + i) * rate;
+        float[] x = new float[piece * channels];
+        double from = startRef * sr + written * rate;
+        sound.need((long) Math.floor(from) - 1, (long) Math.ceil(from + piece * rate) + 3);
+        for (int i = 0; i < piece; i++) {
+            double at = from + i * rate;
             long w = (long) Math.floor(at);
-            float f = (float) (at - w);
-            if (f == 0) { x[i] = sound.soundAt(w); continue; }
-            // A curve through four samples: smooth enough for the 4% speed changes this is for.
-            float a = sound.soundAt(w - 1), b = sound.soundAt(w), c = sound.soundAt(w + 1), d = sound.soundAt(w + 2);
-            x[i] = b + 0.5f * f * (c - a + f * (2 * a - 5 * b + 4 * c - d + f * (3 * (b - c) + d - a)));
+            float f = (float) (at - w), fade = Math.min(1, (float) (written + i) / piece);    // so starting doesn't click
+            for (int ch = 0; ch < channels; ch++) {
+                // A curve through four samples: smooth enough for the 4% speed changes this is for.
+                float a = sound.at(w - 1, ch), b = sound.at(w, ch), c = sound.at(w + 1, ch), d = sound.at(w + 2, ch);
+                x[i * channels + ch] = fade * (b + 0.5f * f * (c - a + f * (2 * a - 5 * b + 4 * c - d + f * (3 * (b - c) + d - a))));
+            }
         }
-        if (written < SR / 50) for (int i = 0; i < PIECE; i++) x[i] *= (float) (written + i) / (SR / 50);  // no click
-        int n = track.write(x, 0, PIECE, AudioTrack.WRITE_BLOCKING);
-        if (n < 0) end(); else written += n;              // the headphones changed: start again
+        int n = track.write(x, 0, x.length, AudioTrack.WRITE_BLOCKING);
+        if (n < 0) end(); else written += n / channels;              // the headphones changed: start again
     }
 
     private void check(Place p) {
@@ -107,7 +115,7 @@ final class SoundtrackPlayer extends Thread {
         AudioTimestamp ts = new AudioTimestamp();
         // The first measurements after starting can be rough.
         if (System.nanoTime() - startedAt < 400_000_000L || !track.getTimestamp(ts) || ts.framePosition <= 0) return;
-        double t = ts.nanoTime / 1e9, heard = startRef + ts.framePosition * rate / SR, off = tvAt(p, t) - heard;
+        double t = ts.nanoTime / 1e9, heard = startRef + ts.framePosition * rate / sr, off = tvAt(p, t) - heard;
         lastOff = off;
         if (timing.shouldMove(off, p.confident, now())) {
             // Aim better next time, unless the TV itself jumped.

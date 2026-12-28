@@ -8,7 +8,7 @@ A first Android app. It plays a described soundtrack in time with the TV, throug
 
 - **Library**: add a soundtrack (one file per title) and remove it. Adding decodes it and saves its fingerprints and sound; the original file isn't copied.
 - **Watch**: start, pause, re-sync, and play earlier or later. It carries on with the screen off. Without headphones it stays silent, so it can't hear itself.
-- **Playback** uses the saved 16,000 samples a second, mono. That makes timing exact, but it sounds duller than the original.
+- **Playback** uses a compressed copy in full quality (AAC, up to stereo, about 72 MB an hour in stereo), stored so any moment can be found exactly. Adding a title measures the delay that the phone's own encoder and decoder add. If that fails, or the file's sample rate is below 16,000 or above 48,000, it plays the mono 16,000-samples-a-second sound kept with the fingerprints, which is duller.
 
 To build it, install JDK 21, Gradle 9.5 or later and the Android SDK (platform 36), set `ANDROID_HOME`, then run `gradle :app:assembleDebug` here. `gradle :app:testDebugUnitTest` runs the tests that need no phone. With a phone or simulator connected, `gradle :app:installDebug :app:installDebugAndroidTest`, then `adb shell am instrument -w com.andadapt.adsync.test/com.andadapt.adsync.DeviceTest`, checks decoding, finding the place and playing in time.
 
@@ -44,7 +44,6 @@ If you change a number in the iPhone's engine, change it here too. The compariso
 
 - Trying it on a real phone, with a real TV, wired and Bluetooth headphones, and TalkBack.
 - Seasons: several episodes in one title.
-- Full-quality playback.
 - Headphone buttons.
 - The describer's lines alone: transcription, and finding the narration. The iPhone uses Apple's tools for these, so each needs an Android replacement.
 - Reading the narration files that the iPhone's pipeline or a Mac makes.

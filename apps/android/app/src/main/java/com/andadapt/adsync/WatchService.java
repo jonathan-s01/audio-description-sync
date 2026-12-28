@@ -201,7 +201,7 @@ public final class WatchService extends Service {
         Listener(String name, EpisodeFingerprints sound) {
             super("Listener");
             this.name = name;
-            player = new SoundtrackPlayer(sound);
+            player = new SoundtrackPlayer(Titles.sound(WatchService.this, name, sound));
             player.setAdjustment(adjustment(WatchService.this) / 1000.0);
             engine = new SyncEngine(new FingerprintCatalog(Collections.singletonList(sound)));
             engine.setSettleSeconds(SyncEngine.SETTLE_S);
