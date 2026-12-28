@@ -1,0 +1,37 @@
+<resources>
+    <string name="app_name">AD Sync</string>
+    <string name="add">Add a soundtrack</string>
+    <string name="library_help">Add the described soundtrack of a show or movie. AD Sync listens to your TV and plays it in time, through your headphones.</string>
+    <string name="none">Nothing to watch yet.</string>
+    <string name="preparing">Preparing %1$s. This happens once.</string>
+    <string name="prepared">%1$s is ready.</string>
+    <string name="prepare_failed">Couldn\'t prepare %1$s. %2$s</string>
+    <string name="already">There\'s already a soundtrack called %1$s. Remove it first, or rename the file.</string>
+    <string name="remove">Remove %1$s</string>
+    <string name="remove_question">Remove %1$s from AD Sync? The original file stays where it is.</string>
+    <string name="remove_yes">Remove</string>
+    <string name="cancel">Cancel</string>
+    <string name="start">Start listening</string>
+    <string name="stop">Stop listening</string>
+    <string name="pause">Pause</string>
+    <string name="resume">Resume</string>
+    <string name="resync">Re-sync</string>
+    <string name="earlier">Play earlier</string>
+    <string name="later">Play later</string>
+    <string name="watch_help">Wear headphones, and keep the phone where it can hear the TV. Pause here when you pause the TV. Press Re-sync after skipping.</string>
+    <string name="mic_needed">AD Sync needs the microphone to hear your TV. You can allow it in Settings, under Apps, AD Sync, Permissions.</string>
+    <string name="no_headphones">Headphones aren\'t connected, so the soundtrack isn\'t playing.</string>
+    <string name="not_listening">Not listening.</string>
+    <string name="finding">Finding the programme…</string>
+    <string name="following">Following at %1$s.</string>
+    <string name="found">Found it at %1$s.</string>
+    <string name="checking">Checking…</string>
+    <string name="paused">Paused. Press Resume when the programme plays again.</string>
+    <string name="lost">Lost the programme. Listening again.</string>
+    <string name="mic_failed">The microphone couldn\'t be used. Another app may be using it.</string>
+    <string name="open_failed">This soundtrack couldn\'t be opened. Remove it and add it again.</string>
+    <string name="on_time">The soundtrack plays exactly in time.</string>
+    <string name="plays_later">The soundtrack plays %1$d milliseconds later.</string>
+    <string name="plays_earlier">The soundtrack plays %1$d milliseconds earlier.</string>
+    <string name="channel">Listening to the TV</string>
+</resources>
