@@ -41,6 +41,12 @@ public final class EpisodeFingerprints {
 
     public double duration() { return (double) audio.limit() / Fingerprint.SR; }
 
+    /** The number of samples of sound saved, at 16,000 a second. */
+    public int soundLength() { return audio.limit(); }
+
+    /** One saved sample, from -1 to 1. Silence before the start and after the end. */
+    public float soundAt(long i) { return i < 0 || i >= audio.limit() ? 0 : audio.get((int) i) / 32767f; }
+
     /** First place in the ordered hashes that isn't below h. */
     int lowerBound(int h) {
         int lo = 0, hi = hash.limit();

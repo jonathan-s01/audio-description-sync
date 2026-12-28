@@ -1,8 +1,18 @@
 # AD Sync for Android
 
-There is no Android app yet. This folder holds only the engine: the part that works out where the TV is in a programme and stays in time with it. It has no screens, doesn't use the microphone and plays nothing.
+A first Android app. It plays a described soundtrack in time with the TV, through headphones. It has run only on a simulator with made-up sound: not on a real phone, with a real TV, or with TalkBack.
 
-## What exists
+## The app
+
+`app/` is plain Java with Android's own controls and no other libraries. It needs Android 8 or later.
+
+- **Library**: add a soundtrack (one file per title) and remove it. Adding decodes it and saves its fingerprints and sound; the original file isn't copied.
+- **Watch**: start, pause, re-sync, and play earlier or later. It carries on with the screen off. Without headphones it stays silent, so it can't hear itself.
+- **Playback** uses the saved 16,000 samples a second, mono. That makes timing exact, but it sounds duller than the original.
+
+To build it, install JDK 21, Gradle 9.5 or later and the Android SDK (platform 36), set `ANDROID_HOME`, then run `gradle :app:assembleDebug` here. `gradle :app:testDebugUnitTest` runs the tests that need no phone. With a phone or simulator connected, `gradle :app:installDebug :app:installDebugAndroidTest`, then `adb shell am instrument -w com.andadapt.adsync.test/com.andadapt.adsync.DeviceTest`, checks decoding, finding the place and playing in time.
+
+## The engine
 
 `engine/` is plain Java using only the standard library, so a Kotlin app can use it as it is. It's a port of the iPhone's engine in `apps/ios/Shared/`.
 
@@ -13,7 +23,7 @@ There is no Android app yet. This folder holds only the engine: the part that wo
 
 The engine takes sound as mono, 16,000 samples a second, with values from -1 to 1. Run it away from the thread that handles the screen. For playback, ask `positionAt` where the programme is now.
 
-It has only been run on a Mac, with made-up sound. It hasn't been tried on Android, or with a real TV or programme.
+It has only been run with made-up sound, on a Mac and an Android simulator.
 
 ## Testing it
 
@@ -32,16 +42,10 @@ If you change a number in the iPhone's engine, change it here too. The compariso
 
 ## What remains
 
-- An Android project to hold the engine and the app.
-- Decoding soundtracks (MP3 and others) and converting them to 16,000 samples a second.
-- Listening through the microphone, including with the screen locked.
-- Playing narration in time, and the full soundtrack option.
-- Transcription with word timings.
-- Finding the narration: the language model, narrator voice model and voice isolation all use Apple's tools on the iPhone, so each needs an Android replacement. Until then, the full soundtrack option needs only the fingerprints.
+- Trying it on a real phone, with a real TV, wired and Bluetooth headphones, and TalkBack.
+- Seasons: several episodes in one title.
+- Full-quality playback.
+- Headphone buttons.
+- The describer's lines alone: transcription, and finding the narration. The iPhone uses Apple's tools for these, so each needs an Android replacement.
 - Reading the narration files that the iPhone's pipeline or a Mac makes.
 - AudioVault and OpenSubtitles.
-- Screens, built and tested with TalkBack first.
-
-## Tools needed for the app
-
-Android Studio, or the Android SDK command-line tools with Gradle, plus Kotlin. The SDK's licences have to be accepted by a person. Testing the microphone, timing and TalkBack needs a real Android phone. The engine should work on Android 7 (API level 24) or later, but that hasn't been checked.
