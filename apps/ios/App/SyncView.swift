@@ -85,6 +85,7 @@ final class SyncController {
     private var speedKey: String { "sync.speed.\(titleID)" }
     private var inAdvertBreak = false
     private var player: (any SyncedPlayer)?
+    @ObservationIgnored private var playerLines = ""      // the lines a NarrationPlayer was made with
     private var anchor: (episode: String, ref: Double, wall: Double, confident: Bool, rate: Double)?
     private var plays: [SyncEvent] = []
     private var playTimer: Timer?
@@ -240,15 +241,21 @@ final class SyncController {
         engine.narration = loadNarration(names: catalog.names, dirs: narrationDirs)
         narrationEpisodes = engine.narration.filter { !$0.isEmpty }.count
         if playsSoundtrack != (player is SoundtrackPlayer), let p = player { p.detach(); player = nil }
+        // Played lines carry on past the last word's end (the engine's map uses the plain ends).
+        var byEp: [String: [(start: Double, end: Double)]] = [:]
+        if !playsSoundtrack {
+            let played = loadNarration(names: catalog.names, dirs: narrationDirs, tail: NARRATION_TAIL)
+            for (i, n) in catalog.names.enumerated() { byEp[n] = played[i] }
+            // Found again since (here or on a Mac): the old player would go on playing the old lines.
+            let lines = catalog.names.map { narrationClipKey(narrationClips(episode: $0, intervals: byEp[$0] ?? [])) }.joined()
+            if lines != playerLines, let p = player { p.detach(); player = nil }
+            playerLines = lines
+        }
         if player == nil, playsSoundtrack {
             let p = SoundtrackPlayer(engine: audioEngine, episodeFiles: sessionFiles)
             p.onPlay = { [weak self] clip, hearAt in self?.logPlay(clip, hearAt) }
             player = p
         } else if player == nil {
-            // Played lines carry on past the last word's end (the engine's map uses the plain ends).
-            let played = loadNarration(names: catalog.names, dirs: narrationDirs, tail: NARRATION_TAIL)
-            var byEp: [String: [(start: Double, end: Double)]] = [:]
-            for (i, n) in catalog.names.enumerated() { byEp[n] = played[i] }
             let files = await cleanNarration(byEp)
             let p = NarrationPlayer(engine: audioEngine, episodeFiles: files, narration: byEp)
             p.onPlay = { [weak self] clip, hearAt in self?.logPlay(clip, hearAt) }
@@ -300,7 +307,7 @@ final class SyncController {
         status = "Listening for the programme…"
         announce(status)
         if controlsActive {
-            controls.enable(play: { [weak self] in if self?.isPaused == true { self?.togglePause() } },
+            controls.enable(play: { [weak self] in if let self, self.isPaused || self.isInterrupted { self.togglePause() } },
                             pause: { [weak self] in if self?.isPaused == false { self?.togglePause() } },
                             toggle: { [weak self] in self?.togglePause() },
                             next: { [weak self] in self?.resync() })
@@ -346,7 +353,11 @@ final class SyncController {
     /// Pause button (and VoiceOver's Magic Tap): stop the narration and stop following until Resume.
     func togglePause() {
         guard phase == .listening, let engine else { return }
-        if isInterrupted { interrupted(began: false); return }
+        if isInterrupted {
+            let resume = isPaused
+            interrupted(began: false)
+            guard resume, phase == .listening else { return }
+        }
         if isPaused {
             isPaused = false
             work.async { engine.resync(nearLast: true) }
@@ -555,7 +566,8 @@ final class SyncController {
                                      : "The microphone's sound couldn't be read. Tap Stop listening, then Start listening again."
             announce(status); saveDiag()
         }
-        guard let player else { return }
+        // Nothing can be heard during a call, or until the engine is started again after a change of headphones.
+        guard let player, !isInterrupted, audioEngine.isRunning else { return }
         if playNarration && !headphonesGone {
             player.rate = anchor?.rate ?? 1
             player.update(episode: anchor?.episode, ref: anchor?.ref, wall: anchor?.wall ?? 0, confident: anchor?.confident ?? false)

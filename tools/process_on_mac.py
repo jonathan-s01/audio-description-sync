@@ -15,6 +15,7 @@ Needs Xcode, Apple Intelligence on this Mac, the phone paired with Xcode (cable 
 and apps/ios/local.mk with DEVICE (and BUNDLE_ID, if you changed it). Copies are kept in work/phone/.
 """
 import argparse
+import filecmp
 import json
 import os
 import re
@@ -60,7 +61,7 @@ class Phone:
         """Paths of the files under `folder`, relative to it."""
         code, data, err = self._run("device", "info", "files", "--subdirectory", folder)
         if code:
-            sys.exit(f"The phone couldn't be read. Is it unlocked and on the same network, and is AD Sync installed?\n{err}")
+            raise RuntimeError(f"The phone couldn't be read. Is it unlocked and on the same network, and is AD Sync installed?\n{err}")
         names = [f.get("relativePath") or f.get("name") or "" for f in data.get("result", {}).get("files", [])]
         return [n.removeprefix(folder).lstrip("/") for n in names]
 
@@ -106,6 +107,22 @@ def build():
         sys.exit("The Mac engine didn't build. Is Xcode selected? (sudo xcode-select -s /Applications/Xcode.app)")
 
 
+def subtitles_changed(phone, t, here):
+    """Were the subtitles changed on the phone after they were copied here? Results made from the old ones would replace the change."""
+    names = phone.files("Documents/Library")
+    if f"{t['id']}/title.json" not in names:
+        raise RuntimeError("It's no longer on the phone.")
+    now = {Path(n).name for n in names if n.startswith(f"{t['id']}/subs/") and n.lower().endswith(".srt")}
+    if now != {f.name for f in (here / "subs").glob("*.[sS][rR][tT]")}:
+        return True
+    with tempfile.TemporaryDirectory() as d:
+        for n in now:
+            phone.get(f"Documents/Library/{t['id']}/subs/{n}", Path(d) / n)
+            if not filecmp.cmp(Path(d) / n, here / "subs" / n, shallow=False):
+                return True
+    return False
+
+
 def process(phone, t, again=False):
     base, here = f"Documents/Library/{t['id']}", ROOT / "work/phone" / t["id"]
     start = time.time()
@@ -114,13 +131,23 @@ def process(phone, t, again=False):
         (here / local).mkdir(parents=True, exist_ok=True)
         wanted = {Path(f).name for f in t["files"] if f.startswith(sub + "/") and Path(f).suffix.lower() in ok}
         for old in (here / local).iterdir():       # subtitles may have been changed or removed on the phone
-            if local == "subs" or old.name not in wanted:
+            if old.name not in wanted:
                 old.unlink()
+                if old.suffix.lower() in ok:       # what was found with it no longer counts
+                    for r in (here / "out").glob("*.json"):
+                        r.unlink()
         for name in sorted(wanted):
-            if not (here / local / name).exists():
+            dest = here / local / name
+            if local == "subs" or not dest.exists():
                 part = here / f"{name}.part"       # so a copy that stops part-way isn't taken for a whole one
                 phone.get(f"{base}/{sub}/{name}", part)
-                part.rename(here / local / name)
+                if dest.exists() and filecmp.cmp(part, dest, shallow=False):
+                    part.unlink()                  # the same: keep its date, so results made from it are still good
+                else:
+                    os.utime(part)
+                    part.rename(dest)
+    if not any((here / "ad").iterdir()):
+        raise RuntimeError("There's no audio for it on the phone.")
     out = here / "out"
     out.mkdir(exist_ok=True)
     results = [out / f"{e}_{kind}.json" for kind in ("pipeline", "voice") for e in t["episodes"]]
@@ -144,6 +171,8 @@ def process(phone, t, again=False):
     missing = [r.name for r in results + made if not r.exists()]
     if missing:
         raise RuntimeError("Missing results: " + ", ".join(missing))
+    if subtitles_changed(phone, t, here):
+        raise RuntimeError("Its subtitles were changed on the phone meanwhile, so nothing was copied. Run this again to use the new ones.")
     print(f"{t['name']}: copying the results to the phone…", flush=True)
     for r in results:
         phone.put(r, f"{base}/results/{r.name}")
@@ -164,7 +193,11 @@ def main():
     if "DEVELOPER_DIR" not in os.environ and Path("/Applications/Xcode.app").exists():
         os.environ["DEVELOPER_DIR"] = "/Applications/Xcode.app/Contents/Developer"
     phone = Phone(settings())
-    found = [t for t in titles(phone) if not a.name or a.name.lower() in t["name"].lower()]
+    try:
+        everything = titles(phone)
+    except RuntimeError as e:
+        sys.exit(str(e))
+    found = [t for t in everything if not a.name or a.name.lower() in t["name"].lower()]
     if a.command == "list":
         for t in found:
             state = "waiting" if waiting(t) else "full soundtrack only" if t.get("soundtrackOnly") else t["stage"]
