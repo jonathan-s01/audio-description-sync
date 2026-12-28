@@ -842,7 +842,7 @@ final class SyncEngine {
             let ownWeak = (catalogConfOfLastFreeCheck ?? TRACK_SURE) < 2.0
             if (ownWeak && m.verify >= TRACK_SURE) || (challenger.map { $0.ep == m.episode && abs($0.start - start) < 0.1 } ?? false) {
                 locked = (m.episode, start); lockedAt = now; distinctConfirmed = true; challenger = nil
-                failures = 0; recentOK = true
+                failures = 0; recentOK = true; adChecks = 0; adFrom = nil   // this was the programme, so earlier advert signs don't count
                 log("lock", wall, end, ep: m.episode, pos: m.time + secs, votes: m.votes, verify: m.verify)
             } else {
                 challenger = (m.episode, start)

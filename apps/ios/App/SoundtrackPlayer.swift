@@ -66,8 +66,11 @@ final class SoundtrackPlayer: SyncedPlayer {
         let refNow = ref + (now - wall) * rate
         if let t = timeline {
             let off = abs(refNow - (t.ref + (now - t.wall) * t.rate))
+            let ranOut = (nextFrame / reader.sampleRate - t.ref) / t.rate < now - t.wall
             if t.episode != ep || t.rate != rate || t.adjustment != adjustment || (confident && off > Self.jump) {
                 stop()
+            } else if ranOut {
+                stop()      // held up for seconds: more sound added now would be late from here on, so start again
             } else if confident && off > Self.drift {
                 if offSince == nil { offSince = now }
                 if now - offSince! > Self.patience { stop() }
@@ -104,9 +107,10 @@ final class SoundtrackPlayer: SyncedPlayer {
         // `at` is where the TV will be at this moment; it's later than now + lead near the very start of the file.
         let tvAt = now + (at - refNow) / rate
         let wait = tvAt + adjustment - outDelay - Date().timeIntervalSince1970
+        let late = max(0, -wait)       // reading took longer than allowed for: say so, so that it's put right
         start()
         node.scheduleBuffer(buf, at: AVAudioTime(hostTime: mach_absolute_time() + AVAudioTime.hostTime(forSeconds: max(0, wait))))
-        timeline = (ep, at, tvAt, rate, adjustment)
+        timeline = (ep, at, tvAt + late, rate, adjustment)
         onPlay?(NarrationClip(episode: ep, start: at, end: reader.length / reader.sampleRate), tvAt + adjustment)
     }
 }

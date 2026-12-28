@@ -358,7 +358,7 @@ final class Library {
             Self.saveSource(SubtitleSource(fileName: u.lastPathComponent), dir: dir, episode: code)
             n += 1
         }
-        if n > 0, t.stage == .ready { update(t.id) { $0.stage = .needsProcessing; $0.message = "Subtitles added. Process again to use them." } }
+        if n > 0, t.stage == .ready, t.soundtrackOnly != true { update(t.id) { $0.stage = .needsProcessing; $0.message = "Subtitles added. Process again to use them." } }
         return n
     }
 
@@ -590,7 +590,6 @@ final class Library {
             let marker = folder(t).appendingPathComponent("results/\(Self.macMarker)")
             guard FileManager.default.fileExists(atPath: marker.path) else { continue }
             let sizes = ((try? JSONSerialization.jsonObject(with: Data(contentsOf: marker))) as? [String: Any])?["audio"] as? [String: Int] ?? [:]
-            try? FileManager.default.removeItem(at: marker)
             // Fingerprints and cleaned narration, if they were made from this very audio.
             let made = folder(t).appendingPathComponent("mac"), files = audioFiles(t), key = cacheKey(t)
             await Task.detached(priority: .userInitiated) {
@@ -600,6 +599,9 @@ final class Library {
                 }
                 try? FileManager.default.removeItem(at: made)
             }.value
+            // Only now, so that if the app is closed (or starts on another title) before this, they're picked up next time.
+            guard processingID == nil else { continue }
+            try? FileManager.default.removeItem(at: marker)
             await useMacResults(t)
         }
     }
